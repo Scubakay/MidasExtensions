@@ -3,7 +3,7 @@ local MODULE_NAME = "Auctions"
 local ROW_HEIGHT = 24
 local GROUP_HEIGHT = 24
 local refreshTab
-local restoreOfferbook
+local auctionGroups
 local LEGACY_TIME_LEFT = { [1] = "Short", [2] = "Medium", [3] = "Long", [4] = "Very long" }
 local MODERN_TIME_LEFT = { [0] = "Short", [1] = "Medium", [2] = "Long", [3] = "Very long" }
 local modernAH = C_AuctionHouse ~= nil and C_AuctionHouse.ReplicateItems ~= nil
@@ -11,35 +11,13 @@ local modernAH = C_AuctionHouse ~= nil and C_AuctionHouse.ReplicateItems ~= nil
   and not (IsUsingLegacyAuctionClient and IsUsingLegacyAuctionClient())
 local auctionHouseOpen = false
 local auctionCut = 0.05
-local midasCore
-do
-  local api = _G.MidasAPI
-  local version = api and api.GetVersion and select(1, api.GetVersion())
-  if version and _G.Midas_Link then
-    local ok, core = pcall(_G.Midas_Link, "Midas_UI", version)
-    if ok then midasCore = core end
-  end
-end
-local NEUTRAL_MAPS = {
-  [1434] = true, [1446] = true, [1452] = true,
-  [224] = true, [210] = true, [71] = true, [83] = true,
-}
 
 local function isNeutralAuctionHouse()
-  if UnitExists and UnitFactionGroup and UnitExists("npc") then
-    local faction = UnitFactionGroup("npc")
-    if faction and faction ~= "Horde" and faction ~= "Alliance" then return true end
-  end
-  if not (C_Map and C_Map.GetBestMapForUnit and C_Map.GetMapInfo) then return false end
-  local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
-  local hops = 0
-  while ok and type(mapID) == "number" and hops < 6 do
-    if NEUTRAL_MAPS[mapID] then return true end
-    local infoOK, info = pcall(C_Map.GetMapInfo, mapID)
-    mapID = infoOK and info and info.parentMapID
-    hops = hops + 1
-  end
-  return false
+  -- The game exposes the auctioneer's faction through the interacted NPC.
+  -- Do not infer the AH type from the player's zone: neutral AHs occupy only
+  -- small parts of otherwise faction-mixed zones.
+  return UnitExists and UnitFactionGroup and UnitExists("npc")
+    and UnitFactionGroup("npc") == "Neutral" or false
 end
 
 local function updateAuctionCut()
@@ -52,22 +30,22 @@ local function netProceeds(gross)
   return gross - math.floor(gross * auctionCut)
 end
 
-local function lowestKnownAuctionPrice(itemID)
+local function lowestKnownAuctionPrice(item)
   local api = _G.MidasAPI
-  if not (itemID and api and type(api.GetLivePrice) == "function") then return nil end
-  local ok, live = pcall(api.GetLivePrice, itemID)
+  if not (item and api and type(api.GetLivePrice) == "function") then return nil end
+  local ok, live = pcall(api.GetLivePrice, item)
   local low = ok and type(live) == "table" and tonumber(live.low)
   return low and low > 0 and low or nil
 end
 
-local function modernPriceTotal(itemID, amount, quantity)
+local function modernPriceTotal(item, amount, quantity)
   amount, quantity = tonumber(amount) or 0, tonumber(quantity) or 1
   if amount <= 0 or quantity <= 1 then return amount end
 
   local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
-  if itemID and getItemInfo then
+  if item and getItemInfo then
     local ok, itemName, itemLink, quality, itemLevel, requiredLevel, itemClass, itemSubclass, maxStack =
-      pcall(getItemInfo, itemID)
+      pcall(getItemInfo, item)
     maxStack = ok and tonumber(maxStack)
     if maxStack and maxStack > 0 and quantity > maxStack then
       return amount * quantity
@@ -76,13 +54,13 @@ local function modernPriceTotal(itemID, amount, quantity)
 
   local api = _G.MidasAPI
   local fair
-  if itemID and api and type(api.GetFairPrice) == "function" then
-    local ok, result = pcall(api.GetFairPrice, itemID)
+  if item and api and type(api.GetFairPrice) == "function" then
+    local ok, result = pcall(api.GetFairPrice, item)
     if ok then fair = tonumber(result) end
   end
   if fair and fair > 0 then
-    -- Normal rows report a lot total; merged commodity rows report a unit price.
-    -- Choose the interpretation whose unit value is closer to Midas' Fair price.
+    -- Older modern clients expose no unambiguous unit/lot flag. Keep the
+    -- existing Fair-price comparison as the compatibility fallback.
     local totalUnitDistance = math.abs(math.log((amount / quantity) / fair))
     local unitPriceDistance = math.abs(math.log(amount / fair))
     if unitPriceDistance < totalUnitDistance then return amount * quantity end
@@ -111,6 +89,7 @@ safeRegister(modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED_LIST_UPDATE
 auctionEvents:SetScript("OnEvent", function(_, event)
   if event == "AUCTION_HOUSE_SHOW" then
     auctionHouseOpen = true
+    auctionGroups = nil
     updateAuctionCut()
     if C_Timer and C_Timer.After then
       C_Timer.After(modernAH and 1 or 0.1, requestAuctions)
@@ -120,6 +99,7 @@ auctionEvents:SetScript("OnEvent", function(_, event)
   elseif event == "AUCTION_HOUSE_CLOSED" then
     auctionHouseOpen = false
   elseif refreshTab then
+    auctionGroups = nil
     refreshTab()
   end
 end)
@@ -158,13 +138,14 @@ local function readAuction(index)
     local quantity = tonumber(info.quantity) or 1
     -- Sold bidAmount is the winning total for the whole lot. Active rows can
     -- be merged unit-price listings, so normalize those using their quantity.
-    local price = sold and amount or modernPriceTotal(itemID, amount, quantity)
+    local price = sold and amount or modernPriceTotal(info.itemLink or itemID, amount, quantity)
     return {
       name = name or (itemID and ("Item " .. itemID)) or "Unknown item",
       quality = tonumber(quality),
-      key = itemID or info.itemLink or name,
+      key = info.itemLink or itemID or name,
       itemID = itemID,
       link = info.itemLink,
+      marketKey = info.itemLink or itemID,
       count = quantity,
       price = price or 0,
       unitPrice = quantity > 0 and math.floor((price or 0) / quantity) or (price or 0),
@@ -193,9 +174,10 @@ local function readAuction(index)
   return {
     name = name or "Unknown item",
     quality = tonumber(quality),
-    key = itemID or link or name,
+    key = link or itemID or name,
     itemID = itemID,
     link = link,
+    marketKey = link or itemID,
       count = tonumber(count) or 1,
     price = tonumber(price) or 0,
       unitPrice = (tonumber(count) or 0) > 0 and math.floor((tonumber(price) or 0) / tonumber(count))
@@ -290,25 +272,85 @@ local function buildTab(panel, ui)
   bookMessage:SetPoint("CENTER", bookHost, "CENTER", 0, 0)
   bookMessage:SetJustifyH("CENTER")
   bookMessage:SetText("Select an item to view its offer book.")
+  local bookTitle = ui.Text(bookHost, "small", "text", "semi")
+  bookTitle:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 26, -4)
+  bookTitle:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -4)
+  bookTitle:SetJustifyH("LEFT")
+  bookTitle:Hide()
+  local bookIcon = bookHost:CreateTexture(nil, "ARTWORK")
+  bookIcon:SetSize(18, 18)
+  bookIcon:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 2, -3)
+  bookIcon:Hide()
+  local bookSummary = ui.Text(bookHost, "tiny", "muted")
+  bookSummary:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -25)
+  bookSummary:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -25)
+  bookSummary:SetJustifyH("LEFT")
+  bookSummary:Hide()
+  local bookHeader = CreateFrame("Frame", nil, bookHost)
+  bookHeader:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 2, -42)
+  bookHeader:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -2, -42)
+  bookHeader:SetHeight(18)
+  local function headerText(text, width, point, relativePoint, x)
+    local label = ui.Text(bookHeader, "tiny", "muted", "semi")
+    label:SetText(text)
+    label:SetWidth(width)
+    label:SetJustifyH("RIGHT")
+    label:SetPoint(point, bookHeader, relativePoint, x, 0)
+    return label
+  end
+  local bookPriceHeader = ui.Text(bookHeader, "tiny", "muted", "semi")
+  bookPriceHeader:SetText("PRICE")
+  bookPriceHeader:SetPoint("LEFT", bookHeader, "LEFT", 4, 0)
+  headerText("AUCTIONS", 40, "RIGHT", "RIGHT", -157)
+  headerText("UNITS", 42, "RIGHT", "RIGHT", -108)
+  headerText("SUPPLY", 58, "RIGHT", "RIGHT", -4)
+  local bookDivider = bookHost:CreateTexture(nil, "BORDER")
+  bookDivider:SetPoint("TOPLEFT", bookHeader, "BOTTOMLEFT", 0, -1)
+  bookDivider:SetPoint("TOPRIGHT", bookHeader, "BOTTOMRIGHT", 0, -1)
+  bookDivider:SetHeight(1)
+  bookDivider:SetColorTexture(1, 1, 1, 0.14)
+  local depthRows = {}
+  local function makeDepthRow(index)
+    local row = CreateFrame("Frame", nil, bookHost)
+    row:SetHeight(24)
+    row.previousBar = row:CreateTexture(nil, "BACKGROUND")
+    row.previousBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -2)
+    row.previousBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 2)
+    row.previousBar:SetColorTexture(0.55, 0.58, 0.63, 0.28)
+    row.otherBar = row:CreateTexture(nil, "BACKGROUND")
+    row.otherBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -2)
+    row.otherBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 2)
+    row.otherBar:SetColorTexture(1, 0.78, 0.16, 0.42)
+    row.ownBar = row:CreateTexture(nil, "BACKGROUND")
+    row.ownBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -2)
+    row.ownBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 2)
+    row.ownBar:SetColorTexture(0.2, 0.82, 0.38, 0.72)
+    row.rule = row:CreateTexture(nil, "BORDER")
+    row.rule:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+    row.rule:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0)
+    row.rule:SetHeight(1)
+    row.rule:SetColorTexture(1, 1, 1, 0.045)
+    row.price = ui.Text(row, "small", "teal")
+    row.price:SetPoint("LEFT", row, "LEFT", 5, 0)
+    row.auctions = ui.Text(row, "tiny", "sub")
+    row.auctions:SetPoint("RIGHT", row, "RIGHT", -157, 0)
+    row.auctions:SetWidth(40)
+    row.auctions:SetJustifyH("RIGHT")
+    row.units = ui.Text(row, "small", "sub")
+    row.units:SetPoint("RIGHT", row, "RIGHT", -108, 0)
+    row.units:SetWidth(42)
+    row.units:SetJustifyH("RIGHT")
+    row.cumulative = ui.Text(row, "small", "text")
+    row.cumulative:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+    row.cumulative:SetWidth(58)
+    row.cumulative:SetJustifyH("RIGHT")
+    depthRows[index] = row
+    return row
+  end
 
   local rows, colors, expanded = {}, ui.Colors(), {}
   local selectedKey
   local refresh
-  local attachedBook, savedBookState
-  local function showOfferbookLadderOnly(book)
-    for _, child in ipairs({ book:GetChildren() }) do
-      local label = child.text and child.text.GetText and child.text:GetText()
-      if label == "< back" or label == "full view" or label == "split view" then
-        child:Hide()
-      end
-    end
-    local ladder = book.headSupply and book.headSupply:GetParent()
-    if ladder then
-      ladder:ClearAllPoints()
-      ladder:SetPoint("TOPLEFT", book, "TOPLEFT", 0, -4)
-      ladder:SetPoint("BOTTOMRIGHT", book, "BOTTOMRIGHT", 0, 0)
-    end
-  end
   local function setColor(fontString, key)
     local c = colors[key] or colors.text
     fontString:SetTextColor(c[1], c[2], c[3], c[4] or 1)
@@ -326,63 +368,122 @@ local function buildTab(panel, ui)
   end
 
   local function refreshOfferbook(group)
-    if not group or not group.itemID then
-      if attachedBook then attachedBook:Hide() end
+    for i = 1, #depthRows do depthRows[i]:Hide() end
+    if not group or not group.marketKey then
+      bookIcon:Hide()
+      bookSummary:Hide()
+      bookHeader:Hide()
+      bookDivider:Hide()
+      bookTitle:Hide()
       bookMessage:SetText("Select an item to view its offer book.")
       bookMessage:Show()
       return
     end
-
-    local core = midasCore
-    if not (core and core.EnsureUI and core.TabEnsureBuilt and core.TAB and core.TAB.Charts) then
-      bookMessage:SetText("Midas Charts offer book is unavailable.")
-      bookMessage:Show()
+    local api = _G.MidasAPI
+    local depth = api and api.GetDepth and api.GetDepth(group.marketKey)
+    local levels = depth and depth.levels or {}
+    local ownAtPrice = {}
+    for _, auction in ipairs(group.auctions) do
+      if not auction.sold then
+        local price = math.floor((tonumber(auction.unitPrice) or 0) + 0.5)
+        if price > 0 then
+          local own = ownAtPrice[price] or { units = 0, auctions = 0 }
+          own.units = own.units + (tonumber(auction.count) or 0)
+          own.auctions = own.auctions + 1
+          ownAtPrice[price] = own
+        end
+      end
+    end
+    if #levels == 0 and not next(ownAtPrice) then
+      bookTitle:SetText(group.name)
+      bookTitle:Show()
+      bookIcon:Hide()
+      bookSummary:SetText("No offer book in Midas' latest scan.")
+      bookSummary:Show()
+      bookHeader:Hide()
+      bookDivider:Hide()
+      bookMessage:Hide()
       return
     end
-    core.EnsureUI()
-    if not core.TabEnsureBuilt(core.TAB.Charts) then
-      bookMessage:SetText("Midas Charts offer book is unavailable.")
-      bookMessage:Show()
-      return
+    local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
+      or (GetItemIcon and GetItemIcon(group.itemID)))
+    if icon then bookIcon:SetTexture(icon); bookIcon:Show() else bookIcon:Hide() end
+    bookTitle:SetText(group.name)
+    bookTitle:Show()
+    bookSummary:SetText(#levels > 0 and (tostring(#levels) .. " price levels · latest scan")
+      or "Your active asks · no scan depth")
+    bookSummary:Show()
+    bookHeader:Show()
+    bookDivider:Show()
+    bookMessage:Hide()
+    local displayLevels = {}
+    for _, level in ipairs(levels) do
+      local price = tonumber(level.price)
+      if price then
+        local own = ownAtPrice[price] or { units = 0, auctions = 0 }
+        local item = {
+          price = price,
+          qty = math.max(tonumber(level.qty) or 0, own.units),
+          auctions = math.max(tonumber(level.auctions) or 0, own.auctions),
+          ownQty = own.units,
+        }
+        displayLevels[#displayLevels + 1] = item
+        ownAtPrice[price] = nil
+      end
     end
-    local chartsPanel = core.panels and core.panels[core.TAB.Charts]
-    local book = core.depthView
-    if not (chartsPanel and book and core.ShowDepth and core.db and core.db.config) then
-      bookMessage:SetText("Midas Charts offer book is unavailable.")
-      bookMessage:Show()
-      return
-    end
-    if not savedBookState then
-      savedBookState = {
-        parent = book:GetParent(),
-        shown = book:IsShown(),
-        key = book.key,
-        depthSplit = core.db.config.depthSplit,
+    for price, own in pairs(ownAtPrice) do
+      displayLevels[#displayLevels + 1] = {
+        price = price, qty = own.units, auctions = own.auctions,
+        ownQty = own.units,
       }
     end
-    core.db.config.depthSplit = true
-    core.ShowDepth(tostring(group.itemID))
-    book:SetParent(bookHost)
-    book:ClearAllPoints()
-    book:SetAllPoints(bookHost)
-    book:SetFrameLevel(bookHost:GetFrameLevel() + 1)
-    showOfferbookLadderOnly(book)
-    book:Show()
-    attachedBook = book
-    bookMessage:Hide()
-  end
+    table.sort(displayLevels, function(a, b) return a.price < b.price end)
 
-  restoreOfferbook = function()
-    local state, core = savedBookState, midasCore
-    if not (state and core and core.depthView) then return end
-    local book = core.depthView
-    book:Hide()
-    book:SetParent(state.parent or (core.panels and core.panels[core.TAB.Charts]))
-    book:ClearAllPoints()
-    core.db.config.depthSplit = state.depthSplit
-    attachedBook, savedBookState = nil, nil
-    if state.shown and state.key and core.ShowDepth then
-      core.ShowDepth(state.key)
+    local cumulative, totalAuctions, shownLevels = 0, 0, math.min(#displayLevels, 20)
+    for i = 1, shownLevels do
+      local level = displayLevels[i]
+      level.previous = cumulative
+      cumulative = cumulative + (tonumber(level.qty) or 0)
+      level.cum = cumulative
+      totalAuctions = totalAuctions + (tonumber(level.auctions) or 0)
+    end
+    bookSummary:SetText(tostring(shownLevels) .. " price levels · " .. tostring(totalAuctions)
+      .. " auctions · " .. tostring(cumulative) .. " units · "
+      .. (#levels > 0 and "latest scan" or "active asks"))
+
+    local maxCumulative = cumulative
+    for i = 1, shownLevels do
+      local level = displayLevels[i]
+      local row = depthRows[i] or makeDepthRow(i)
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", bookDivider, "BOTTOMLEFT", 0, -((i - 1) * 24) - 1)
+      row:SetPoint("RIGHT", bookHost, "RIGHT", -2, 0)
+      local cumulative = tonumber(level.cum) or 0
+      local width = bookHost:GetWidth() - 8
+      local scale = maxCumulative > 0 and width / maxCumulative or 0
+      local previousWidth = (tonumber(level.previous) or 0) * scale
+      local ownWidth = (tonumber(level.ownQty) or 0) * scale
+      local otherWidth = math.max(0, ((tonumber(level.qty) or 0) - (tonumber(level.ownQty) or 0)) * scale)
+      local function placeBar(bar, x, barWidth)
+        bar:ClearAllPoints()
+        bar:SetPoint("TOPLEFT", row, "TOPLEFT", x, -2)
+        bar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", x, 2)
+        bar:SetWidth(math.max(0.01, barWidth))
+        bar:SetShown(barWidth > 0)
+      end
+      placeBar(row.previousBar, 0, previousWidth)
+      placeBar(row.otherBar, previousWidth, otherWidth)
+      placeBar(row.ownBar, previousWidth + otherWidth, ownWidth)
+      row.price:SetText(money(ui, level.price))
+      row.auctions:SetText(tostring(level.auctions or 0))
+      row.units:SetText(tostring(level.qty or 0))
+      row.cumulative:SetText(tostring(cumulative))
+      if (level.ownQty or 0) > 0 then
+        setColor(row.units, "green")
+      else
+        setColor(row.units, "sub")
+      end
+      row:Show()
     end
   end
 
@@ -455,25 +556,35 @@ local function buildTab(panel, ui)
   end
 
   refresh = function()
-    local total = auctionCount()
-    local groupsByKey, groups = {}, {}
-    for i = 1, total do
-      local auction = readAuction(i)
-      if auction then
-        local key = auction.key or auction.itemID or auction.link or auction.name
-        local group = groupsByKey[key]
-        if not group then
-          group = { key = key, itemID = auction.itemID, link = auction.link, name = auction.name,
-            quality = auction.quality, auctions = {} }
-          groupsByKey[key] = group
-          groups[#groups + 1] = group
+    local groups = auctionGroups
+    if not groups then
+      local total = auctionCount()
+      local groupsByKey
+      groups, groupsByKey = {}, {}
+      for i = 1, total do
+        local auction = readAuction(i)
+        if auction then
+          local key = auction.key or auction.itemID or auction.link or auction.name
+          local group = groupsByKey[key]
+          if not group then
+            group = { key = key, itemID = auction.itemID, link = auction.link, marketKey = auction.marketKey,
+              name = auction.name, quality = auction.quality, auctions = {} }
+            groupsByKey[key] = group
+            groups[#groups + 1] = group
+          end
+          if group.quality == nil then group.quality = auction.quality end
+          group.auctions[#group.auctions + 1] = auction
         end
-        if group.quality == nil then group.quality = auction.quality end
-        group.auctions[#group.auctions + 1] = auction
       end
+      for _, group in ipairs(groups) do
+        table.sort(group.auctions, function(a, b)
+          if a.sold ~= b.sold then return not a.sold end
+          return (a.timeLeft or 99) < (b.timeLeft or 99)
+        end)
+      end
+      table.sort(groups, function(a, b) return a.name:lower() < b.name:lower() end)
+      auctionGroups = groups
     end
-
-    table.sort(groups, function(a, b) return a.name:lower() < b.name:lower() end)
     local selectedGroup
     for _, group in ipairs(groups) do
       if group.key == selectedKey then selectedGroup = group; break end
@@ -485,11 +596,6 @@ local function buildTab(panel, ui)
     local onSale, incoming, auctionsCount, soldAuctions = 0, 0, 0, 0
     local rowIndex, y = 0, 0
     for _, group in ipairs(groups) do
-      table.sort(group.auctions, function(a, b)
-        if a.sold ~= b.sold then return not a.sold end
-        return (a.timeLeft or 99) < (b.timeLeft or 99)
-      end)
-
       local groupActive, groupSold, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, 0, nil
       for _, auction in ipairs(group.auctions) do
         if auction.sold then
@@ -534,7 +640,7 @@ local function buildTab(panel, ui)
         or "Interface\\Buttons\\UI-PlusButton-Up")
       itemRow.listing:SetText(group.name .. (groupQuantity > 0 and (" x" .. groupQuantity) or ""))
       itemRow.quantity:SetText(#group.auctions .. (#group.auctions == 1 and " lot" or " lots"))
-      local lowestPrice = lowestKnownAuctionPrice(group.itemID)
+      local lowestPrice = lowestKnownAuctionPrice(group.marketKey)
       itemRow.price:SetText(lowestPrice and money(ui, lowestPrice) or "—")
       itemRow.net:SetText(groupNet > 0 and money(ui, groupNet) or "—")
       itemRow.incoming:SetText(groupIncoming > 0 and money(ui, groupIncoming) or "—")
@@ -598,12 +704,12 @@ local function buildTab(panel, ui)
   end
 
   refreshButton:SetScript("OnClick", function()
+    auctionGroups = nil
     requestAuctions()
     refresh()
   end)
   refreshTab = refresh
   return function()
-    requestAuctions()
     refresh()
   end
 end
@@ -623,12 +729,6 @@ local function register()
       Build = function(panel, ui)
         buildTab(panel, ui)()
       end,
-      OnShow = function()
-        requestAuctions()
-      end,
-      OnHide = function()
-        restoreOfferbook()
-      end,
       Refresh = function()
         if refreshTab then refreshTab() end
       end,
@@ -636,11 +736,8 @@ local function register()
     },
     events = {
       AH_SHOW = function()
-        auctionHouseOpen = true
-        requestAuctions()
         if api.UI and api.UI.RequestRefresh then api.UI.RequestRefresh() end
       end,
-      AH_CLOSED = function() auctionHouseOpen = false end,
       SCAN_COMPLETE = function()
         if refreshTab then refreshTab() end
       end,
