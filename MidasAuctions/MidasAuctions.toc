@@ -1,0 +1,10 @@
+## Interface: 11509, 16001, 20506
+## Title: Midas Auctions
+## Notes: Lists your auctions grouped by item in a Midas tab.
+## Author: MidasExtensions
+## Version: 0.8.2
+## Dependencies: Midas, Midas_UI
+## X-Category: Auction/Economy
+## X-License: MIT
+
+MidasAuctions.lua

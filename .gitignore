@@ -1,0 +1,10 @@
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# WoW client logs and saved variables (never commit personal game data)
+Logs/
+WTF/
+*.bak

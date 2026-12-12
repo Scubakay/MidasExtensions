@@ -1,0 +1,19 @@
+# Midas Auctions
+
+A small World of Warcraft addon that adds an **Auctions** module tab to Midas. Its header shows the gold value currently on sale, active auction count, net incoming gold from sold auctions awaiting collection, and sold auction count. It requests your owner auction list, groups listings by item, shows the summed active quantity beside each item name in its rarity color, and lets you expand each item to its individual auctions. The page is split into an auction table and Midas' existing Charts offer book on the right. Selecting an item or its auction shows that item's offer book; the first item is selected by default. Group rows show the latest lowest Auction House price observed by Midas; expanded auction rows show per-item sell price. Active modern listings are normalized as per-item or full-lot prices before totals and fees are calculated; sold rows use the winning amount as the full-lot sale total. The table also shows estimated net proceeds if active auctions sell and proceeds from sold auctions awaiting collection; sold rows are dimmed. Estimates apply the 5% faction or 15% neutral Auction House cut. The grouped table follows the expandable **By Item** pattern in Midas' Trades tab.
+
+## Development setup
+
+- Install the current Midas addon, including its `Midas_UI` component.
+- Copy the `MidasAuctions` folder into the game's `Interface/AddOns` directory.
+- Start the game or run `/reload`, open the Auction House, then open the **Auctions** tab in Midas. Newly registered module tabs appear under **More** until moved.
+- Edit `MidasAuctions/MidasAuctions.lua`; the addon uses the standard WoW Lua addon loader and requires no external libraries or build step.
+
+The tab uses `MidasAPI.RegisterModule` (module API v4) and `MidasAPI.UI` for its widgets. It feature-detects the auction house API. On WoW Forever it calls `C_AuctionHouse.QueryOwnedAuctions()` and reads `GetNumOwnedAuctions` / `GetOwnedAuctionInfo`, updating on `OWNED_AUCTIONS_UPDATED`. On the legacy Auction House it calls `GetOwnerAuctionItems()` and reads `GetNumAuctionItems("owner")` / `GetAuctionItemInfo`, updating on `AUCTION_OWNED_LIST_UPDATE`. It does not scan the auction house or change listings.
+
+## Project layout
+
+- `MidasAuctions/MidasAuctions.toc` — addon metadata and load order.
+- `MidasAuctions/MidasAuctions.lua` — tab registration and auction list UI.
+
+The `.toc` currently declares the interface versions Midas supports upstream: `11509`, `16001`, and `20506`. Adjust these to the client's supported interface number if needed.
