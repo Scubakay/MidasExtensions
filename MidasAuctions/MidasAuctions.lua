@@ -4,8 +4,6 @@ local ROW_HEIGHT = 24
 local GROUP_HEIGHT = 24
 local refreshTab
 local auctionGroups
-local LEGACY_TIME_LEFT = { [1] = "Short", [2] = "Medium", [3] = "Long", [4] = "Very long" }
-local MODERN_TIME_LEFT = { [0] = "Short", [1] = "Medium", [2] = "Long", [3] = "Very long" }
 local modernAH = C_AuctionHouse ~= nil and C_AuctionHouse.ReplicateItems ~= nil
   and _G.QueryAuctionItems == nil
   and not (IsUsingLegacyAuctionClient and IsUsingLegacyAuctionClient())
@@ -30,12 +28,23 @@ local function netProceeds(gross)
   return gross - math.floor(gross * auctionCut)
 end
 
-local function lowestKnownAuctionPrice(item)
+local function liveAuctionPrice(item)
   local api = _G.MidasAPI
   if not (item and api and type(api.GetLivePrice) == "function") then return nil end
   local ok, live = pcall(api.GetLivePrice, item)
-  local low = ok and type(live) == "table" and tonumber(live.low)
-  return low and low > 0 and low or nil
+  if not (ok and type(live) == "table") then return nil end
+  local current = tonumber(live.current) or tonumber(live.low)
+  return current and current > 0 and current or nil
+end
+
+local function formatCopper(copper)
+  copper = math.max(0, math.floor(tonumber(copper) or 0))
+  local gold = math.floor(copper / 10000)
+  local silver = math.floor(copper / 100) % 100
+  local copperPart = copper % 100
+  if gold > 0 then return gold .. "g " .. string.format("%02d", silver) .. "s " .. string.format("%02d", copperPart) .. "c" end
+  if silver > 0 then return silver .. "s " .. string.format("%02d", copperPart) .. "c" end
+  return copperPart .. "c"
 end
 
 local function modernPriceTotal(item, amount, quantity)
@@ -86,6 +95,7 @@ end
 safeRegister("AUCTION_HOUSE_SHOW")
 safeRegister("AUCTION_HOUSE_CLOSED")
 safeRegister(modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED_LIST_UPDATE")
+safeRegister("GET_ITEM_INFO_RECEIVED")
 auctionEvents:SetScript("OnEvent", function(_, event)
   if event == "AUCTION_HOUSE_SHOW" then
     auctionHouseOpen = true
@@ -120,7 +130,7 @@ local function auctionCount()
   return math.max(tonumber(batch) or 0, tonumber(total) or 0)
 end
 
-local function readAuction(index)
+local function readAuction(index, ui)
   if modernAH then
     local info = C_AuctionHouse.GetOwnedAuctionInfo and C_AuctionHouse.GetOwnedAuctionInfo(index)
     if not info then return nil end
@@ -129,6 +139,17 @@ local function readAuction(index)
     local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
     local name, _, quality
     if item and getItemInfo then name, _, quality = getItemInfo(item) end
+    if not name and item and ui and type(ui.ItemName) == "function" then
+      local ok, resolved = pcall(ui.ItemName, item)
+      if ok then name = resolved end
+    end
+    if not name and info.itemKey and C_AuctionHouse.GetItemKeyInfo then
+      local ok, keyInfo = pcall(C_AuctionHouse.GetItemKeyInfo, info.itemKey)
+      if ok and type(keyInfo) == "table" then name = keyInfo.itemName end
+    end
+    if not name and itemID and C_Item and C_Item.RequestLoadItemDataByID then
+      pcall(C_Item.RequestLoadItemDataByID, itemID)
+    end
     if quality == nil and itemID and C_Item and C_Item.GetItemQualityByID then
       quality = C_Item.GetItemQualityByID(itemID)
     end
@@ -171,6 +192,20 @@ local function readAuction(index)
 
   local link = type(GetAuctionItemLink) == "function" and GetAuctionItemLink("owner", index) or nil
   itemID = tonumber(itemID) or (link and tonumber(link:match("|Hitem:(%d+)")))
+  if not name and link then
+    local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
+    if getItemInfo then
+      local resolvedName, _, resolvedQuality = getItemInfo(link)
+      name, quality = resolvedName, quality or resolvedQuality
+    end
+  end
+  if not name and itemID and ui and type(ui.ItemName) == "function" then
+    local ok, resolved = pcall(ui.ItemName, itemID)
+    if ok then name = resolved end
+  end
+  if not name and itemID and C_Item and C_Item.RequestLoadItemDataByID then
+    pcall(C_Item.RequestLoadItemDataByID, itemID)
+  end
   return {
     name = name or "Unknown item",
     quality = tonumber(quality),
@@ -244,13 +279,11 @@ local function buildTab(panel, ui)
     header:SetWidth(math.max(1, self:GetWidth() - 14))
   end)
   local headers = {
-    { "Item", 16, "LEFT", 0 },
-    { "Lots / qty", -419, "RIGHT", 58 },
-    { "Price", -335, "RIGHT", 78 },
-    { "Net if sold", -251, "RIGHT", 78 },
-    { "Incoming", -167, "RIGHT", 78 },
-    { "Duration", -101, "RIGHT", 60 },
-    { "Status", 0, "RIGHT", 95 },
+    { "Qty / Item", 4, "LEFT", 100 },
+    { "Your low", -370, "RIGHT", 76 },
+    { "Current / undercut", -236, "RIGHT", 130 },
+    { "Net if sold", -156, "RIGHT", 76 },
+    { "Incoming", 0, "RIGHT", 76 },
   }
   for _, h in ipairs(headers) do
     local label = ui.Text(header, "tiny", "muted", "semi")
@@ -348,7 +381,7 @@ local function buildTab(panel, ui)
     return row
   end
 
-  local rows, colors, expanded = {}, ui.Colors(), {}
+  local rows, colors = {}, ui.Colors()
   local selectedKey
   local refresh
   local function setColor(fontString, key)
@@ -500,42 +533,40 @@ local function buildTab(panel, ui)
     row.selection:SetAllPoints()
     row.selection:SetColorTexture(1, 0.78, 0.16, 0.11)
     row.selection:Hide()
-    row.triangle = row:CreateTexture(nil, "OVERLAY")
-    row.triangle:SetSize(11, 11)
-    row.triangle:SetPoint("LEFT", row, "LEFT", 1, 0)
-
+    row.quantity = ui.Text(row, "small", "sub")
+    row.quantity:SetPoint("LEFT", row, "LEFT", 0, 0)
+    row.quantity:SetWidth(38)
+    row.quantity:SetJustifyH("RIGHT")
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(16, 16)
+    row.icon:SetPoint("LEFT", row, "LEFT", 43, 0)
     row.listing = ui.Text(row, "small", "text", "medium")
-    row.listing:SetPoint("LEFT", row, "LEFT", 16, 0)
-    row.listing:SetPoint("RIGHT", row, "RIGHT", -483, 0)
+    row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
+    row.listing:SetPoint("RIGHT", row, "RIGHT", -430, 0)
     row.listing:SetJustifyH("LEFT")
     row.listing:SetWordWrap(false)
+    row.summary = ui.Text(row, "tiny", "muted")
+    row.summary:SetJustifyH("LEFT")
+    row.summary:SetWordWrap(false)
 
-    row.quantity = ui.Text(row, "small", "sub")
-    row.quantity:SetPoint("RIGHT", row, "RIGHT", -419, 0)
-    row.quantity:SetWidth(58)
-    row.quantity:SetJustifyH("RIGHT")
     row.price = ui.Text(row, "small", "teal")
-    row.price:SetPoint("RIGHT", row, "RIGHT", -335, 0)
-    row.price:SetWidth(78)
+    row.price:SetPoint("RIGHT", row, "RIGHT", -370, 0)
+    row.price:SetWidth(76)
     row.price:SetJustifyH("RIGHT")
+    row.current = ui.Text(row, "small", "text")
+    row.current:SetPoint("RIGHT", row, "RIGHT", -236, 0)
+    row.current:SetWidth(130)
+    row.current:SetJustifyH("RIGHT")
     row.net = ui.Text(row, "small", "green")
-    row.net:SetPoint("RIGHT", row, "RIGHT", -251, 0)
-    row.net:SetWidth(78)
+    row.net:SetPoint("RIGHT", row, "RIGHT", -78, 0)
+    row.net:SetWidth(76)
     row.net:SetJustifyH("RIGHT")
     row.incoming = ui.Text(row, "small", "green")
-    row.incoming:SetPoint("RIGHT", row, "RIGHT", -167, 0)
-    row.incoming:SetWidth(78)
+    row.incoming:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+    row.incoming:SetWidth(76)
     row.incoming:SetJustifyH("RIGHT")
-    row.duration = ui.Text(row, "small", "sub")
-    row.duration:SetPoint("RIGHT", row, "RIGHT", -101, 0)
-    row.duration:SetWidth(60)
-    row.duration:SetJustifyH("RIGHT")
-    row.status = ui.Text(row, "small", "sub")
-    row.status:SetPoint("RIGHT", row, "RIGHT", 0, 0)
-    row.status:SetWidth(95)
-    row.status:SetJustifyH("RIGHT")
     row:SetScript("OnEnter", function(self)
-      if self.itemID or self.link then ui.ShowItemTip(self, self.itemID or self.link) end
+      if self.link or self.itemID then ui.ShowItemTip(self, self.link or self.itemID) end
     end)
     row:SetScript("OnLeave", function() ui.HideTip() end)
     row:SetScript("OnClick", function(self, button)
@@ -545,9 +576,6 @@ local function buildTab(panel, ui)
       end
       if button == "RightButton" and (self.itemID or self.link) then
         ui.ItemMenu(self.itemID or self.link)
-      elseif button == "LeftButton" and self.kind == "item" and self.expandKey then
-        expanded[self.expandKey] = not expanded[self.expandKey] or nil
-        refresh()
       end
     end)
     row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -562,7 +590,7 @@ local function buildTab(panel, ui)
       local groupsByKey
       groups, groupsByKey = {}, {}
       for i = 1, total do
-        local auction = readAuction(i)
+        local auction = readAuction(i, ui)
         if auction then
           local key = auction.key or auction.itemID or auction.link or auction.name
           local group = groupsByKey[key]
@@ -618,79 +646,57 @@ local function buildTab(panel, ui)
         end
       end
 
-      local function nextRow(kind)
+      local function nextRow()
         rowIndex = rowIndex + 1
         local row = rows[rowIndex] or makeRow(rowIndex)
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", content, "TOPLEFT", 4, -y)
         row:SetPoint("RIGHT", content, "RIGHT", -8, 0)
-        row.kind = kind
         row.stripe:SetShown((rowIndex % 2) == 0)
         row:Show()
         return row
       end
 
-      local itemRow = nextRow("item")
-      itemRow.expandKey, itemRow.itemID, itemRow.link = group.key, group.itemID, group.link
+      local itemRow = nextRow()
+      itemRow.itemID, itemRow.link = group.itemID, group.link
       itemRow.groupKey = group.key
       itemRow.selection:SetShown(group.key == selectedKey)
       itemRow:SetHeight(GROUP_HEIGHT)
-      itemRow.triangle:Show()
-      itemRow.triangle:SetTexture(expanded[group.key] and "Interface\\Buttons\\UI-MinusButton-Up"
-        or "Interface\\Buttons\\UI-PlusButton-Up")
-      itemRow.listing:SetText(group.name .. (groupQuantity > 0 and (" x" .. groupQuantity) or ""))
-      itemRow.quantity:SetText(#group.auctions .. (#group.auctions == 1 and " lot" or " lots"))
-      local lowestPrice = lowestKnownAuctionPrice(group.marketKey)
-      itemRow.price:SetText(lowestPrice and money(ui, lowestPrice) or "—")
-      itemRow.net:SetText(groupNet > 0 and money(ui, groupNet) or "—")
-      itemRow.incoming:SetText(groupIncoming > 0 and money(ui, groupIncoming) or "—")
-      itemRow.duration:SetText("")
-      local status = {}
-      if groupActive > 0 then status[#status + 1] = groupActive .. " active" end
-      if groupSold > 0 then status[#status + 1] = groupSold .. " sold" end
-      itemRow.status:SetText(table.concat(status, "  ·  "))
-      setItemQualityColor(itemRow.listing, group.quality)
-      setColor(itemRow.quantity, "sub")
-      local priceColor = "muted"
-      if lowestPrice and groupOwnLow then
-        priceColor = lowestPrice < groupOwnLow and "red" or "green"
-      end
-      setColor(itemRow.price, priceColor)
-      setColor(itemRow.net, "text")
-      setColor(itemRow.incoming, "text")
-      setColor(itemRow.duration, "muted")
-      setColor(itemRow.status, groupSold == #group.auctions and "muted" or "sub")
-      y = y + GROUP_HEIGHT
-
-      if expanded[group.key] then
-        for index, auction in ipairs(group.auctions) do
-          local row = nextRow("auction")
-          row.auction, row.expandKey = auction, nil
-          row.groupKey = group.key
-          row.selection:SetShown(group.key == selectedKey)
-          row.itemID, row.link = group.itemID, auction.link or group.link
-          row:SetHeight(ROW_HEIGHT)
-          row.triangle:Hide()
-          row.listing:SetText("Auction " .. index)
-          row.quantity:SetText(auction.sold and "—" or ("x" .. auction.count))
-          row.price:SetText(money(ui, auction.unitPrice or auction.price))
-          row.net:SetText(auction.sold and "—" or money(ui, netProceeds(auction.price)))
-          row.incoming:SetText(auction.sold and money(ui, netProceeds(auction.price)) or "—")
-          local timeLeft = auction.timeLeft and (modernAH and MODERN_TIME_LEFT[auction.timeLeft]
-            or LEGACY_TIME_LEFT[auction.timeLeft]) or "—"
-          row.duration:SetText(auction.sold and "—" or timeLeft)
-          row.status:SetText(auction.sold and "Sold" or "Active")
-          local color = auction.sold and "muted" or nil
-          setColor(row.listing, color or "text")
-          setColor(row.quantity, color or "sub")
-          setColor(row.price, color or "text")
-          setColor(row.net, color or "text")
-          setColor(row.incoming, color or "text")
-          setColor(row.duration, color or "sub")
-          setColor(row.status, color or "sub")
-          y = y + ROW_HEIGHT
+      itemRow.listing:SetText(group.name)
+      itemRow.summary:SetText(groupActive .. " active, " .. groupSold .. " sold")
+      itemRow.summary:ClearAllPoints()
+      local nameWidth = math.min(itemRow.listing:GetStringWidth() + 6, itemRow.listing:GetWidth())
+      itemRow.summary:SetPoint("LEFT", itemRow.listing, "LEFT", nameWidth, 0)
+      itemRow.summary:SetPoint("RIGHT", itemRow, "RIGHT", -430, 0)
+      itemRow.summary:SetWidth(math.max(1, itemRow.listing:GetWidth() - nameWidth))
+      itemRow.summary:SetJustifyH("LEFT")
+      itemRow.summary:SetShown(itemRow.summary:GetWidth() > 1)
+      itemRow.quantity:SetText(groupQuantity > 0 and (tostring(groupQuantity) .. " x") or "—")
+      local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
+        or (GetItemIcon and GetItemIcon(group.itemID)))
+      if icon then itemRow.icon:SetTexture(icon); itemRow.icon:Show() else itemRow.icon:SetTexture(nil); itemRow.icon:Hide() end
+      itemRow.price:SetText(groupOwnLow and money(ui, groupOwnLow) or "—")
+      local marketPrice = liveAuctionPrice(group.marketKey)
+      local difference = marketPrice and groupOwnLow and (marketPrice - groupOwnLow) or nil
+      local currentText = "—"
+      if marketPrice then
+        currentText = formatCopper(marketPrice)
+        if difference then
+          local sign = difference > 0 and "+" or difference < 0 and "-" or ""
+          currentText = currentText .. " (" .. sign .. formatCopper(math.abs(difference)) .. ")"
         end
       end
+      itemRow.current:SetText(currentText)
+      itemRow.net:SetText(groupNet > 0 and money(ui, groupNet) or "—")
+      itemRow.incoming:SetText(groupIncoming > 0 and money(ui, groupIncoming) or "—")
+      setItemQualityColor(itemRow.listing, group.quality)
+      setColor(itemRow.quantity, "sub")
+      setColor(itemRow.price, "teal")
+      setColor(itemRow.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
+      setColor(itemRow.net, "text")
+      setColor(itemRow.incoming, "text")
+      y = y + GROUP_HEIGHT
+
     end
 
     for i = rowIndex + 1, #rows do rows[i]:Hide() end
@@ -732,7 +738,7 @@ local function register()
       Refresh = function()
         if refreshTab then refreshTab() end
       end,
-      Hint = "Click an item or auction to show Midas' offer book on the right; click an item to expand its auctions.",
+      Hint = "Click an item to show Midas' offer book on the right; right-click it for item actions.",
     },
     events = {
       AH_SHOW = function()
