@@ -116,7 +116,7 @@ end)
 
 local function money(ui, copper)
   copper = tonumber(copper) or 0
-  if copper <= 0 then return "—" end
+  if copper <= 0 then return "" end
   return ui.Money(copper)
 end
 
@@ -282,7 +282,7 @@ local function buildTab(panel, ui)
     { "Qty / Item", 4, "LEFT", 100 },
     { "Your low", -370, "RIGHT", 76 },
     { "Current / undercut", -236, "RIGHT", 130 },
-    { "Net if sold", -156, "RIGHT", 76 },
+    { "On Sale", -78, "RIGHT", 76 },
     { "Incoming", 0, "RIGHT", 76 },
   }
   for _, h in ipairs(headers) do
@@ -298,6 +298,24 @@ local function buildTab(panel, ui)
   scroll:ClearAllPoints()
   scroll:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -3)
   scroll:SetPoint("BOTTOMRIGHT", leftPane, "BOTTOMRIGHT", 0, 0)
+  local footer = CreateFrame("Frame", nil, content)
+  footer:SetHeight(26)
+  footer.rule = footer:CreateTexture(nil, "BORDER")
+  footer.rule:SetPoint("TOPLEFT", footer, "TOPLEFT", 0, -1)
+  footer.rule:SetPoint("TOPRIGHT", footer, "TOPRIGHT", 0, -1)
+  footer.rule:SetHeight(1)
+  footer.rule:SetColorTexture(1, 1, 1, 0.14)
+  footer.label = ui.Text(footer, "small", "muted", "semi")
+  footer.label:SetPoint("LEFT", footer, "LEFT", 0, -1)
+  footer.label:SetText("Total")
+  footer.net = ui.Text(footer, "small", "text", "semi")
+  footer.net:SetPoint("RIGHT", footer, "RIGHT", -78, -1)
+  footer.net:SetWidth(76)
+  footer.net:SetJustifyH("RIGHT")
+  footer.incoming = ui.Text(footer, "small", "text", "semi")
+  footer.incoming:SetPoint("RIGHT", footer, "RIGHT", 0, -1)
+  footer.incoming:SetWidth(76)
+  footer.incoming:SetJustifyH("RIGHT")
 
   local bookHost = CreateFrame("Frame", nil, rightPane)
   bookHost:SetAllPoints(rightPane)
@@ -545,9 +563,6 @@ local function buildTab(panel, ui)
     row.listing:SetPoint("RIGHT", row, "RIGHT", -430, 0)
     row.listing:SetJustifyH("LEFT")
     row.listing:SetWordWrap(false)
-    row.summary = ui.Text(row, "tiny", "muted")
-    row.summary:SetJustifyH("LEFT")
-    row.summary:SetWordWrap(false)
 
     row.price = ui.Text(row, "small", "teal")
     row.price:SetPoint("RIGHT", row, "RIGHT", -370, 0)
@@ -621,7 +636,7 @@ local function buildTab(panel, ui)
       selectedGroup = groups[1]
       selectedKey = selectedGroup and selectedGroup.key or nil
     end
-    local onSale, incoming, auctionsCount, soldAuctions = 0, 0, 0, 0
+    local onSale, incoming, totalNet, auctionsCount, soldAuctions = 0, 0, 0, 0, 0
     local rowIndex, y = 0, 0
     for _, group in ipairs(groups) do
       local groupActive, groupSold, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, 0, nil
@@ -645,6 +660,7 @@ local function buildTab(panel, ui)
           end
         end
       end
+      totalNet = totalNet + groupNet
 
       local function nextRow()
         rowIndex = rowIndex + 1
@@ -662,23 +678,15 @@ local function buildTab(panel, ui)
       itemRow.groupKey = group.key
       itemRow.selection:SetShown(group.key == selectedKey)
       itemRow:SetHeight(GROUP_HEIGHT)
-      itemRow.listing:SetText(group.name)
-      itemRow.summary:SetText(groupActive .. " active, " .. groupSold .. " sold")
-      itemRow.summary:ClearAllPoints()
-      local nameWidth = math.min(itemRow.listing:GetStringWidth() + 6, itemRow.listing:GetWidth())
-      itemRow.summary:SetPoint("LEFT", itemRow.listing, "LEFT", nameWidth, 0)
-      itemRow.summary:SetPoint("RIGHT", itemRow, "RIGHT", -430, 0)
-      itemRow.summary:SetWidth(math.max(1, itemRow.listing:GetWidth() - nameWidth))
-      itemRow.summary:SetJustifyH("LEFT")
-      itemRow.summary:SetShown(itemRow.summary:GetWidth() > 1)
-      itemRow.quantity:SetText(groupQuantity > 0 and (tostring(groupQuantity) .. " x") or "—")
+      itemRow.listing:SetText(group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r")
+      itemRow.quantity:SetText(groupQuantity > 0 and (tostring(groupQuantity) .. " x") or "")
       local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
         or (GetItemIcon and GetItemIcon(group.itemID)))
       if icon then itemRow.icon:SetTexture(icon); itemRow.icon:Show() else itemRow.icon:SetTexture(nil); itemRow.icon:Hide() end
-      itemRow.price:SetText(groupOwnLow and money(ui, groupOwnLow) or "—")
+      itemRow.price:SetText(groupOwnLow and money(ui, groupOwnLow) or "")
       local marketPrice = liveAuctionPrice(group.marketKey)
       local difference = marketPrice and groupOwnLow and (marketPrice - groupOwnLow) or nil
-      local currentText = "—"
+      local currentText = ""
       if marketPrice then
         currentText = formatCopper(marketPrice)
         if difference then
@@ -687,8 +695,8 @@ local function buildTab(panel, ui)
         end
       end
       itemRow.current:SetText(currentText)
-      itemRow.net:SetText(groupNet > 0 and money(ui, groupNet) or "—")
-      itemRow.incoming:SetText(groupIncoming > 0 and money(ui, groupIncoming) or "—")
+      itemRow.net:SetText(groupNet > 0 and money(ui, groupNet) or "")
+      itemRow.incoming:SetText(groupIncoming > 0 and money(ui, groupIncoming) or "")
       setItemQualityColor(itemRow.listing, group.quality)
       setColor(itemRow.quantity, "sub")
       setColor(itemRow.price, "teal")
@@ -700,12 +708,19 @@ local function buildTab(panel, ui)
     end
 
     for i = rowIndex + 1, #rows do rows[i]:Hide() end
+    footer:ClearAllPoints()
+    footer:SetPoint("TOPLEFT", content, "TOPLEFT", 4, -y)
+    footer:SetPoint("RIGHT", content, "RIGHT", -8, 0)
+    footer.net:SetText(totalNet > 0 and money(ui, totalNet) or "")
+    footer.incoming:SetText(incoming > 0 and money(ui, incoming) or "")
+    setColor(footer.net, "text")
+    setColor(footer.incoming, "text")
     metricValues[1]:SetText(ui.Money(onSale, true))
     metricValues[2]:SetText(tostring(auctionsCount))
     metricValues[3]:SetText(ui.Money(incoming, true))
     metricValues[4]:SetText(tostring(soldAuctions))
     for i = 1, #metricValues do setColor(metricValues[i], "text") end
-    content:SetHeight(math.max(1, y))
+    content:SetHeight(math.max(1, y + footer:GetHeight()))
     refreshOfferbook(selectedGroup)
   end
 
