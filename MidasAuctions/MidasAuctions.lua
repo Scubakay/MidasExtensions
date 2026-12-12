@@ -9,6 +9,7 @@ local modernAH = C_AuctionHouse ~= nil and C_AuctionHouse.ReplicateItems ~= nil
   and not (IsUsingLegacyAuctionClient and IsUsingLegacyAuctionClient())
 local auctionHouseOpen = false
 local auctionCut = 0.05
+local captureAuctions
 
 local function isNeutralAuctionHouse()
   -- The game exposes the auctioneer's faction through the interacted NPC.
@@ -109,8 +110,13 @@ auctionEvents:SetScript("OnEvent", function(_, event)
   elseif event == "AUCTION_HOUSE_CLOSED" then
     auctionHouseOpen = false
   elseif refreshTab then
+    if event == (modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED_LIST_UPDATE") and captureAuctions then
+      captureAuctions()
+    end
     auctionGroups = nil
     refreshTab()
+  elseif event == (modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED_LIST_UPDATE") and captureAuctions then
+    captureAuctions()
   end
 end)
 
@@ -222,6 +228,30 @@ local function readAuction(index, ui)
   }
 end
 
+local function currentCharacter()
+  local name = UnitName and UnitName("player") or "Unknown"
+  local realm = GetRealmName and GetRealmName() or "Unknown realm"
+  return tostring(name) .. " - " .. tostring(realm), tostring(name), tostring(realm)
+end
+
+captureAuctions = function()
+  if not MidasAuctionsDB then MidasAuctionsDB = {} end
+  if type(MidasAuctionsDB.characters) ~= "table" then MidasAuctionsDB.characters = {} end
+  local key, name, realm = currentCharacter()
+  local snapshot = { name = name, realm = realm, auctions = {} }
+  local total = auctionCount()
+  for i = 1, total do
+    local auction = readAuction(i)
+    if auction then
+      auction.characterKey, auction.characterName = key, name
+      snapshot.auctions[#snapshot.auctions + 1] = auction
+    end
+  end
+  snapshot.updated = time and time() or 0
+  MidasAuctionsDB.characters[key] = snapshot
+  auctionGroups = nil
+end
+
 local function buildTab(panel, ui)
   local refreshButton = ui.Button(panel, "Refresh", 88, 24)
   refreshButton:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, -1)
@@ -273,7 +303,7 @@ local function buildTab(panel, ui)
 
   local header = CreateFrame("Frame", nil, leftPane)
   header:SetHeight(18)
-  header:SetPoint("TOPLEFT", leftPane, "TOPLEFT", 4, -2)
+  header:SetPoint("TOPLEFT", leftPane, "TOPLEFT", 4, -30)
   header:SetWidth(math.max(1, leftPane:GetWidth() - 14))
   leftPane:HookScript("OnSizeChanged", function(self)
     header:SetWidth(math.max(1, self:GetWidth() - 14))
@@ -287,8 +317,13 @@ local function buildTab(panel, ui)
   local itemHeader = ui.Text(header, "tiny", "muted", "semi")
   itemHeader:SetText("Qty / Item")
   itemHeader:SetPoint("TOPLEFT", header, "TOPLEFT", 4, -2)
-  itemHeader:SetPoint("TOPRIGHT", header, "TOPRIGHT", -450, -2)
+  itemHeader:SetPoint("TOPRIGHT", header, "TOPRIGHT", -530, -2)
   itemHeader:SetJustifyH("LEFT")
+  local characterHeader = ui.Text(header, "tiny", "muted", "semi")
+  characterHeader:SetText("CHARACTER")
+  characterHeader:SetPoint("RIGHT", header, "RIGHT", -450, -2)
+  characterHeader:SetWidth(74)
+  characterHeader:SetJustifyH("RIGHT")
   for _, h in ipairs(headers) do
     local label = ui.Text(header, "tiny", "muted", "semi")
     label:SetText(h[1])
@@ -406,6 +441,76 @@ local function buildTab(panel, ui)
   local rows, colors = {}, ui.Colors()
   local selectedKey
   local refresh
+  local selectedCharacters
+  local filterButton = ui.Button(leftPane, "Characters: All", 140, 24)
+  filterButton:SetPoint("TOPRIGHT", leftPane, "TOPRIGHT", -14, -1)
+  local filterMenu = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+  filterMenu:SetFrameStrata("DIALOG")
+  filterMenu:SetWidth(190)
+  filterMenu:SetClampedToScreen(true)
+  if filterMenu.SetBackdrop then
+    filterMenu:SetBackdrop({ bgFile = "Interface/Tooltips/UI-Tooltip-Background", edgeFile = "Interface/Tooltips/UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+    filterMenu:SetBackdropColor(0.06, 0.06, 0.08, 0.98)
+  end
+  filterMenu:Hide()
+  local filterRows = {}
+  local function rebuildFilter()
+    local chars = MidasAuctionsDB and MidasAuctionsDB.characters or {}
+    local names = {}
+    for key, entry in pairs(chars) do names[#names + 1] = { key = key, label = (entry.name or key) .. (entry.realm and (" - " .. entry.realm) or "") } end
+    table.sort(names, function(a, b) return a.label:lower() < b.label:lower() end)
+    for i = 1, #filterRows do filterRows[i]:Hide() end
+    local function addFilterRow(label, key, index, isAll)
+      local button = filterRows[index]
+      if not button then
+        button = CreateFrame("Button", nil, filterMenu)
+        button:SetHeight(22)
+        button.text = ui.Text(button, "small", "text")
+        button.text:SetPoint("LEFT", button, "LEFT", 8, 0)
+        button.text:SetPoint("RIGHT", button, "RIGHT", -4, 0)
+        button.text:SetJustifyH("LEFT")
+        filterRows[index] = button
+      end
+      button:ClearAllPoints()
+      button:SetPoint("TOPLEFT", filterMenu, "TOPLEFT", 4, -4 - ((index - 1) * 22))
+      button:SetPoint("TOPRIGHT", filterMenu, "TOPRIGHT", -4, -4 - ((index - 1) * 22))
+      local checked = isAll and not selectedCharacters or (not isAll and selectedCharacters and selectedCharacters[key])
+      button.text:SetText((checked and "[x] " or "[ ] ") .. label)
+      button:SetScript("OnClick", function()
+        if isAll then
+          selectedCharacters = nil
+        else
+          if not selectedCharacters then
+            selectedCharacters = { [key] = true }
+          else
+            selectedCharacters[key] = not selectedCharacters[key] or nil
+            if not next(selectedCharacters) then selectedCharacters = nil end
+          end
+        end
+        auctionGroups = nil
+        filterMenu:Hide()
+        refresh()
+      end)
+      button:Show()
+    end
+    addFilterRow("All characters", nil, 1, true)
+    for i, character in ipairs(names) do addFilterRow(character.label, character.key, i + 1, false) end
+    filterMenu:SetHeight(8 + math.max(1, #names + 1) * 22)
+    local count, onlyKey = 0, nil
+    for key in pairs(chars) do
+      if not selectedCharacters or selectedCharacters[key] then count, onlyKey = count + 1, key end
+    end
+    filterButton.text:SetText(selectedCharacters and (count == 1 and ("Character: " .. ((chars[onlyKey] and chars[onlyKey].name) or onlyKey)) or ("Characters: " .. count)) or "Characters: All")
+    characterHeader:SetShown(not (selectedCharacters and count == 1))
+    itemHeader:ClearAllPoints()
+    itemHeader:SetPoint("TOPLEFT", header, "TOPLEFT", 4, -2)
+    itemHeader:SetPoint("TOPRIGHT", header, "TOPRIGHT", selectedCharacters and count == 1 and -450 or -530, -2)
+    return selectedCharacters and count == 1 and onlyKey or nil
+  end
+  filterButton:SetScript("OnClick", function()
+    rebuildFilter()
+    if filterMenu:IsShown() then filterMenu:Hide() else filterMenu:ClearAllPoints(); filterMenu:SetPoint("TOPRIGHT", filterButton, "BOTTOMRIGHT", 0, -2); filterMenu:Show() end
+  end)
   local function setColor(fontString, key)
     local c = colors[key] or colors.text
     fontString:SetTextColor(c[1], c[2], c[3], c[4] or 1)
@@ -564,9 +669,13 @@ local function buildTab(panel, ui)
     row.icon:SetPoint("LEFT", row, "LEFT", 43, 0)
     row.listing = ui.Text(row, "small", "text", "medium")
     row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
-    row.listing:SetPoint("RIGHT", row, "RIGHT", -450, 0)
+    row.listing:SetPoint("RIGHT", row, "RIGHT", -530, 0)
     row.listing:SetJustifyH("LEFT")
     row.listing:SetWordWrap(false)
+    row.character = ui.Text(row, "tiny", "sub")
+    row.character:SetPoint("RIGHT", row, "RIGHT", -450, 0)
+    row.character:SetWidth(74)
+    row.character:SetJustifyH("RIGHT")
 
     row.price = ui.Text(row, "small", "teal")
     row.price:SetPoint("RIGHT", row, "RIGHT", -370, 0)
@@ -603,24 +712,28 @@ local function buildTab(panel, ui)
   end
 
   refresh = function()
+    local onlyCharacter = rebuildFilter()
     local groups = auctionGroups
     if not groups then
-      local total = auctionCount()
       local groupsByKey
       groups, groupsByKey = {}, {}
-      for i = 1, total do
-        local auction = readAuction(i, ui)
-        if auction then
-          local key = auction.key or auction.itemID or auction.link or auction.name
-          local group = groupsByKey[key]
-          if not group then
-            group = { key = key, itemID = auction.itemID, link = auction.link, marketKey = auction.marketKey,
-              name = auction.name, quality = auction.quality, auctions = {} }
-            groupsByKey[key] = group
-            groups[#groups + 1] = group
+      local characters = MidasAuctionsDB and MidasAuctionsDB.characters or {}
+      for characterKey, snapshot in pairs(characters) do
+        if not selectedCharacters or selectedCharacters[characterKey] then
+          for _, auction in ipairs(snapshot.auctions or {}) do
+            local itemKey = auction.key or auction.itemID or auction.link or auction.name
+            local key = tostring(itemKey) .. "::" .. characterKey
+            local group = groupsByKey[key]
+            if not group then
+              group = { key = key, itemID = auction.itemID, link = auction.link, marketKey = auction.marketKey,
+                name = auction.name, quality = auction.quality, characterKey = characterKey,
+                characterName = snapshot.name or characterKey, auctions = {} }
+              groupsByKey[key] = group
+              groups[#groups + 1] = group
+            end
+            if group.quality == nil then group.quality = auction.quality end
+            group.auctions[#group.auctions + 1] = auction
           end
-          if group.quality == nil then group.quality = auction.quality end
-          group.auctions[#group.auctions + 1] = auction
         end
       end
       for _, group in ipairs(groups) do
@@ -629,7 +742,10 @@ local function buildTab(panel, ui)
           return (a.timeLeft or 99) < (b.timeLeft or 99)
         end)
       end
-      table.sort(groups, function(a, b) return a.name:lower() < b.name:lower() end)
+      table.sort(groups, function(a, b)
+        if a.name:lower() ~= b.name:lower() then return a.name:lower() < b.name:lower() end
+        return (a.characterName or ""):lower() < (b.characterName or ""):lower()
+      end)
       auctionGroups = groups
     end
     local selectedGroup
@@ -682,6 +798,11 @@ local function buildTab(panel, ui)
       itemRow.groupKey = group.key
       itemRow.selection:SetShown(group.key == selectedKey)
       itemRow:SetHeight(GROUP_HEIGHT)
+      itemRow.character:SetText(onlyCharacter and "" or group.characterName)
+      itemRow.character:SetShown(not onlyCharacter)
+      itemRow.listing:ClearAllPoints()
+      itemRow.listing:SetPoint("LEFT", itemRow.icon, "RIGHT", 5, 0)
+      itemRow.listing:SetPoint("RIGHT", itemRow, "RIGHT", onlyCharacter and -450 or -530, 0)
       itemRow.listing:SetText(group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r")
       itemRow.quantity:SetText(groupQuantity > 0 and (tostring(groupQuantity) .. " x") or "")
       local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))

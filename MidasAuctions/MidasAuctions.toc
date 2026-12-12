@@ -5,6 +5,7 @@
 ## Version: 0.8.2
 ## Dependencies: Midas
 ## OptionalDeps: Midas_UI
+## SavedVariables: MidasAuctionsDB
 ## X-Category: Auction/Economy
 ## X-License: MIT
 
