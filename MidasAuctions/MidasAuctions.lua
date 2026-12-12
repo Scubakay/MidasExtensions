@@ -234,11 +234,15 @@ local function currentCharacter()
   return tostring(name) .. " - " .. tostring(realm), tostring(name), tostring(realm)
 end
 
+local function playerFaction()
+  return UnitFactionGroup and UnitFactionGroup("player") or nil
+end
+
 captureAuctions = function()
   if not MidasAuctionsDB then MidasAuctionsDB = {} end
   if type(MidasAuctionsDB.characters) ~= "table" then MidasAuctionsDB.characters = {} end
   local key, name, realm = currentCharacter()
-  local snapshot = { name = name, realm = realm, auctions = {} }
+  local snapshot = { name = name, realm = realm, faction = playerFaction(), auctions = {} }
   local total = auctionCount()
   for i = 1, total do
     local auction = readAuction(i)
@@ -456,8 +460,13 @@ local function buildTab(panel, ui)
   local filterRows = {}
   local function rebuildFilter()
     local chars = MidasAuctionsDB and MidasAuctionsDB.characters or {}
+    local faction = playerFaction()
     local names = {}
-    for key, entry in pairs(chars) do names[#names + 1] = { key = key, label = (entry.name or key) .. (entry.realm and (" - " .. entry.realm) or "") } end
+    for key, entry in pairs(chars) do
+      if faction and entry.faction == faction then
+        names[#names + 1] = { key = key, label = (entry.name or key) .. (entry.realm and (" - " .. entry.realm) or "") }
+      end
+    end
     table.sort(names, function(a, b) return a.label:lower() < b.label:lower() end)
     for i = 1, #filterRows do filterRows[i]:Hide() end
     local function addFilterRow(label, key, index, isAll)
@@ -497,8 +506,10 @@ local function buildTab(panel, ui)
     for i, character in ipairs(names) do addFilterRow(character.label, character.key, i + 1, false) end
     filterMenu:SetHeight(8 + math.max(1, #names + 1) * 22)
     local count, onlyKey = 0, nil
-    for key in pairs(chars) do
-      if not selectedCharacters or selectedCharacters[key] then count, onlyKey = count + 1, key end
+    for key, entry in pairs(chars) do
+      if faction and entry.faction == faction and (not selectedCharacters or selectedCharacters[key]) then
+        count, onlyKey = count + 1, key
+      end
     end
     filterButton.text:SetText(selectedCharacters and (count == 1 and ("Character: " .. ((chars[onlyKey] and chars[onlyKey].name) or onlyKey)) or ("Characters: " .. count)) or "Characters: All")
     characterHeader:SetShown(not (selectedCharacters and count == 1))
@@ -718,8 +729,9 @@ local function buildTab(panel, ui)
       local groupsByKey
       groups, groupsByKey = {}, {}
       local characters = MidasAuctionsDB and MidasAuctionsDB.characters or {}
+      local faction = playerFaction()
       for characterKey, snapshot in pairs(characters) do
-        if not selectedCharacters or selectedCharacters[characterKey] then
+        if faction and snapshot.faction == faction and (not selectedCharacters or selectedCharacters[characterKey]) then
           for _, auction in ipairs(snapshot.auctions or {}) do
             local itemKey = auction.key or auction.itemID or auction.link or auction.name
             local key = tostring(itemKey) .. "::" .. characterKey
