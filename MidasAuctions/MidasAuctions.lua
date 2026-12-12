@@ -102,6 +102,7 @@ auctionEvents:SetScript("OnEvent", function(_, event)
     auctionHouseOpen = true
     auctionGroups = nil
     updateAuctionCut()
+    if refreshTab then refreshTab() end
     if C_Timer and C_Timer.After then
       C_Timer.After(modernAH and 1 or 0.1, requestAuctions)
     else
@@ -109,6 +110,7 @@ auctionEvents:SetScript("OnEvent", function(_, event)
     end
   elseif event == "AUCTION_HOUSE_CLOSED" then
     auctionHouseOpen = false
+    if refreshTab then refreshTab() end
   elseif refreshTab then
     if event == (modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED_LIST_UPDATE") and captureAuctions then
       captureAuctions()
@@ -236,6 +238,10 @@ end
 
 local function playerFaction()
   return UnitFactionGroup and UnitFactionGroup("player") or nil
+end
+
+local function itemLinkPayload(link)
+  return type(link) == "string" and link:match("|H(item:[^|]+)|h") or nil
 end
 
 captureAuctions = function()
@@ -366,23 +372,326 @@ local function buildTab(panel, ui)
   bookMessage:SetPoint("CENTER", bookHost, "CENTER", 0, 0)
   bookMessage:SetJustifyH("CENTER")
   bookMessage:SetText("Select an item to view its offer book.")
-  local bookTitle = ui.Text(bookHost, "small", "text", "semi")
-  bookTitle:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 26, -4)
+  local bookTitle = ui.Text(bookHost, 24, "text", "semi")
+  bookTitle:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 44, -7)
   bookTitle:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -4)
   bookTitle:SetJustifyH("LEFT")
   bookTitle:Hide()
   local bookIcon = bookHost:CreateTexture(nil, "ARTWORK")
-  bookIcon:SetSize(18, 18)
+  bookIcon:SetSize(36, 36)
   bookIcon:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 2, -3)
   bookIcon:Hide()
+  local activeGroup
+  local function groupPriceKey(group)
+    return tostring(group and (group.marketKey or group.itemID or group.name) or "")
+  end
+  local function makeEntry(width, x, iconInset)
+    local field = ui.Surface(bookHost, "bg1", "border")
+    field:SetSize(width, 24)
+    if x then field:SetPoint("TOPLEFT", bookHost, "TOPLEFT", x, -54) end
+    local edit = CreateFrame("EditBox", nil, field)
+    edit:SetAllPoints(field)
+    edit:SetAutoFocus(false)
+    edit:SetTextInsets(5, iconInset or 5, 0, 0)
+    edit:SetFontObject("GameFontHighlightSmall")
+    edit:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    edit:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    return edit, field
+  end
+  local function coinIcon(texture, field)
+    local icon = field:CreateTexture(nil, "OVERLAY", nil, 7)
+    icon:SetSize(14, 14)
+    icon:SetPoint("RIGHT", field, "RIGHT", -5, 0)
+    icon:SetTexture(texture)
+    return icon
+  end
+  local goldInput, goldField = makeEntry(70, 4, 22)
+  local silverInput, silverField = makeEntry(44, 80, 22)
+  local copperInput, copperField = makeEntry(44, 130, 22)
+  local quantityInput, quantityField = makeEntry(52)
+  quantityField:ClearAllPoints()
+  quantityField:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -54)
+  local quantityLabel = ui.Text(bookHost, "tiny", "muted", "semi")
+  quantityLabel:SetText("Quantity")
+  quantityLabel:SetPoint("TOPRIGHT", quantityField, "TOPRIGHT", 0, 12)
+  coinIcon("Interface\\MoneyFrame\\UI-GoldIcon", goldField)
+  coinIcon("Interface\\MoneyFrame\\UI-SilverIcon", silverField)
+  coinIcon("Interface\\MoneyFrame\\UI-CopperIcon", copperField)
+  goldInput:SetNumeric(true)
+  goldInput:SetJustifyH("RIGHT")
+  silverInput:SetNumeric(true)
+  silverInput:SetJustifyH("RIGHT")
+  copperInput:SetNumeric(true)
+  copperInput:SetJustifyH("RIGHT")
+  goldInput:SetMaxLetters(7)
+  silverInput:SetMaxLetters(2)
+  copperInput:SetMaxLetters(2)
+  quantityInput:SetNumeric(true)
+  local duration = 2
+  local recalculateDeposit
+  local suppressPriceEdit, priceManuallyEdited = false, false
+  local function readPriceCopper()
+    local gold = tonumber(goldInput:GetText()) or 0
+    local silver = tonumber(silverInput:GetText()) or 0
+    local copper = tonumber(copperInput:GetText()) or 0
+    if gold < 0 or gold ~= math.floor(gold) or gold > 9999999
+      or silver < 0 or silver ~= math.floor(silver) or silver > 99
+      or copper < 0 or copper ~= math.floor(copper) or copper > 99 then
+      return nil
+    end
+    return gold * 10000 + silver * 100 + copper
+  end
+  local function priceHasFocus()
+    return goldInput:HasFocus() or silverInput:HasFocus() or copperInput:HasFocus()
+  end
+  local function setPriceCopper(value)
+    suppressPriceEdit = true
+    if value == nil then
+      goldInput:SetText("")
+      silverInput:SetText("")
+      copperInput:SetText("")
+      suppressPriceEdit = false
+      return
+    end
+    value = math.max(0, math.floor(tonumber(value) or 0))
+    goldInput:SetText(tostring(math.floor(value / 10000)))
+    silverInput:SetText(tostring(math.floor(value / 100) % 100))
+    copperInput:SetText(tostring(value % 100))
+    suppressPriceEdit = false
+  end
+  local function onPriceChanged(_, userInput)
+    if userInput and not suppressPriceEdit then priceManuallyEdited = true end
+    if recalculateDeposit then recalculateDeposit() end
+  end
+  goldInput:SetScript("OnTextChanged", onPriceChanged)
+  silverInput:SetScript("OnTextChanged", onPriceChanged)
+  copperInput:SetScript("OnTextChanged", onPriceChanged)
+  quantityInput:SetScript("OnTextChanged", function(self, userInput)
+    if userInput and activeGroup then
+      if not MidasAuctionsDB then MidasAuctionsDB = {} end
+      if type(MidasAuctionsDB.itemQuantities) ~= "table" then MidasAuctionsDB.itemQuantities = {} end
+      MidasAuctionsDB.itemQuantities[groupPriceKey(activeGroup)] = tonumber(self:GetText()) or ""
+    end
+    if recalculateDeposit then recalculateDeposit() end
+  end)
+  local durationSelect = ui.Segment(bookHost, {
+    { key = 1, label = "2h" }, { key = 2, label = "8h" }, { key = 3, label = "24h" },
+  }, function(value)
+    duration = value
+    if recalculateDeposit then recalculateDeposit() end
+  end)
+  durationSelect.frame:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -84)
+  durationSelect:Select(duration)
+  local postButton = ui.Button(bookHost, "Post", 54, 24)
+  postButton:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -78, -82)
+  local sellAllButton = ui.Button(bookHost, "Sell all", 68, 24)
+  sellAllButton:SetPoint("LEFT", postButton, "RIGHT", 4, 0)
+  local function addButtonBorder(button, red, green, blue)
+    local function edge(point, relativePoint, otherPoint, otherRelativePoint, size, vertical)
+      local texture = button:CreateTexture(nil, "OVERLAY", nil, 7)
+      texture:SetColorTexture(red, green, blue, 1)
+      texture:SetPoint(point, button, relativePoint, 0, 0)
+      texture:SetPoint(otherPoint, button, otherRelativePoint, 0, 0)
+      if vertical then texture:SetWidth(size) else texture:SetHeight(size) end
+    end
+    edge("TOPLEFT", "TOPLEFT", "TOPRIGHT", "TOPRIGHT", 2, false)
+    edge("BOTTOMLEFT", "BOTTOMLEFT", "BOTTOMRIGHT", "BOTTOMRIGHT", 2, false)
+    edge("TOPLEFT", "TOPLEFT", "BOTTOMLEFT", "BOTTOMLEFT", 2, true)
+    edge("TOPRIGHT", "TOPRIGHT", "BOTTOMRIGHT", "BOTTOMRIGHT", 2, true)
+  end
+  addButtonBorder(postButton, 1, 0.78, 0.16)
+  addButtonBorder(sellAllButton, 1, 0.42, 0.12)
+  local stockInfo = ui.Text(bookHost, "tiny", "muted")
+  stockInfo:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -108)
+  stockInfo:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -108)
+  stockInfo:SetJustifyH("LEFT")
+  local depositInfo = ui.Text(bookHost, "tiny", "muted")
+  depositInfo:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -122)
+  depositInfo:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -122)
+  depositInfo:SetJustifyH("LEFT")
+  local postStatus = ui.Text(bookHost, "tiny", "muted")
+  postStatus:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -136)
+  postStatus:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -136)
+  postStatus:SetJustifyH("LEFT")
+  local salesTopRule = bookHost:CreateTexture(nil, "BORDER")
+  salesTopRule:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 0, -37)
+  salesTopRule:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", 0, -37)
+  salesTopRule:SetHeight(1)
+  salesTopRule:SetColorTexture(1, 1, 1, 0.14)
+  local salesBottomRule = bookHost:CreateTexture(nil, "BORDER")
+  salesBottomRule:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 0, -152)
+  salesBottomRule:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", 0, -152)
+  salesBottomRule:SetHeight(1)
+  salesBottomRule:SetColorTexture(1, 1, 1, 0.14)
+  local salesLock = CreateFrame("Frame", nil, bookHost)
+  salesLock:SetPoint("TOPLEFT", salesTopRule, "BOTTOMLEFT", 0, 0)
+  salesLock:SetPoint("BOTTOMRIGHT", salesBottomRule, "TOPRIGHT", 0, 0)
+  salesLock:SetFrameLevel(bookHost:GetFrameLevel() + 10)
+  salesLock:EnableMouse(true)
+  salesLock:SetScript("OnMouseDown", function() end)
+  salesLock:SetScript("OnMouseUp", function() end)
+  salesLock.shade = salesLock:CreateTexture(nil, "BACKGROUND")
+  salesLock.shade:SetAllPoints()
+  salesLock.shade:SetColorTexture(0, 0, 0, 0.62)
+  salesLock.label = ui.Text(salesLock, "small", "muted", "semi")
+  salesLock.label:SetPoint("CENTER", salesLock, "CENTER", 0, 0)
+  salesLock.label:SetText("Open the Auction House to sell")
+  salesLock:Hide()
+  local function bagContainerInfo(bag, slot)
+    if C_Container and C_Container.GetContainerItemInfo then
+      return C_Container.GetContainerItemInfo(bag, slot)
+    end
+    if GetContainerItemInfo then
+      local texture, count = GetContainerItemInfo(bag, slot)
+      return count and { stackCount = count } or nil
+    end
+  end
+  local function findBagStock(group)
+    if not (group and group.itemID and ItemLocation and ItemLocation.CreateFromBagAndSlot) then return nil end
+    local targetPayload = itemLinkPayload(group.link)
+    local fallback, fallbackMatches, totalCount = nil, 0, 0
+    local exactLocation, exactCount
+    local bagCount = tonumber(NUM_BAG_SLOTS) or 4
+    for bag = 0, bagCount do
+      local slots = C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag)
+        or (GetContainerNumSlots and GetContainerNumSlots(bag)) or 0
+      for slot = 1, slots do
+        local itemID = C_Container and C_Container.GetContainerItemID and C_Container.GetContainerItemID(bag, slot)
+          or (GetContainerItemID and GetContainerItemID(bag, slot))
+        if tonumber(itemID) == tonumber(group.itemID) then
+          local location = ItemLocation:CreateFromBagAndSlot(bag, slot)
+          local link = C_Container and C_Container.GetContainerItemLink and C_Container.GetContainerItemLink(bag, slot)
+            or (GetContainerItemLink and GetContainerItemLink(bag, slot))
+          local info = bagContainerInfo(bag, slot)
+          local quantity = info and tonumber(info.stackCount) or 1
+          fallback, fallbackMatches = fallback or location, fallbackMatches + 1
+          if targetPayload and itemLinkPayload(link) == targetPayload then
+            exactLocation, exactCount = exactLocation or location, (exactCount or 0) + quantity
+          elseif not targetPayload then
+            totalCount = totalCount + quantity
+          end
+        end
+      end
+    end
+    if targetPayload and exactLocation then return exactLocation, exactCount end
+    if not targetPayload then return fallback, totalCount end
+    if fallbackMatches == 1 then
+      local info = bagContainerInfo(fallback:GetBagAndSlot())
+      return fallback, info and tonumber(info.stackCount) or 1
+    end
+  end
+  recalculateDeposit = function()
+    local group = activeGroup
+    local quantity = tonumber(quantityInput:GetText())
+    if not group or not quantity or quantity < 1 then
+      depositInfo:SetText("Deposit: —")
+      return
+    end
+    local location = findBagStock(group)
+    if not location then
+      depositInfo:SetText("Deposit: unavailable")
+      return
+    end
+    local auctionHouse = C_AuctionHouse
+    local isCommodity = false
+    if auctionHouse and auctionHouse.GetItemCommodityStatus then
+      local ok, status = pcall(auctionHouse.GetItemCommodityStatus, location)
+      isCommodity = ok and status == 2
+    end
+    local deposit
+    if isCommodity and auctionHouse and auctionHouse.CalculateCommodityDeposit then
+      local ok, value = pcall(auctionHouse.CalculateCommodityDeposit, group.itemID, duration, quantity)
+      if ok then deposit = tonumber(value) end
+    elseif auctionHouse and auctionHouse.CalculateItemDeposit then
+      local ok, value = pcall(auctionHouse.CalculateItemDeposit, location, duration, quantity)
+      if ok then deposit = tonumber(value) end
+    end
+    if not deposit and GetAuctionDeposit then
+      local copper = readPriceCopper() or 0
+      local ok, value = pcall(GetAuctionDeposit, duration, copper, copper, quantity, 1)
+      if ok then deposit = tonumber(value) end
+    end
+    depositInfo:SetText(deposit and ("Deposit: " .. money(ui, deposit)) or "Deposit: unavailable")
+  end
+  local function updateSalesLock()
+    salesLock:SetShown(not auctionHouseOpen)
+    if not auctionHouseOpen then
+      goldInput:ClearFocus()
+      silverInput:ClearFocus()
+      copperInput:ClearFocus()
+      quantityInput:ClearFocus()
+    end
+  end
+  local function postSelected(quantityOverride)
+    local group = activeGroup
+    if not group then postStatus:SetText("Select an item first."); return end
+    if not auctionHouseOpen then postStatus:SetText("Open the Auction House to post."); return end
+    local copper = readPriceCopper()
+    if not copper or copper <= 0 then postStatus:SetText("Enter a valid price above zero."); return end
+    if copper <= 0 then postStatus:SetText("Enter a unit price above zero."); return end
+    local location, stock = findBagStock(group)
+    if not location then
+      postStatus:SetText("Matching item not found in your bags.")
+      return
+    end
+    local quantity = quantityOverride or tonumber(quantityInput:GetText())
+    if not quantity or quantity < 1 or quantity ~= math.floor(quantity) then
+      postStatus:SetText("Enter a whole number quantity.")
+      return
+    end
+    if quantity > stock then
+      postStatus:SetText("Only " .. tostring(stock) .. " matching items are in your bags.")
+      return
+    end
+    local ah = C_AuctionHouse
+    if not (ah and ah.IsSellItemValid and ah.GetItemCommodityStatus) then
+      postStatus:SetText("Posting is unavailable on this client.")
+      return
+    end
+    local supportsCopper = false
+    if ah.SupportsCopperValues then
+      local supportsOk, supported = pcall(ah.SupportsCopperValues)
+      supportsCopper = supportsOk and supported or false
+    end
+    if not supportsCopper then
+      copper = math.floor((copper + 50) / 100) * 100
+    end
+    local validOk, valid = pcall(ah.IsSellItemValid, location, true)
+    if not validOk then postStatus:SetText("Could not check this item."); return end
+    if not valid then postStatus:SetText("This item cannot be posted."); return end
+    local statusOk, itemStatus = pcall(ah.GetItemCommodityStatus, location)
+    if not statusOk then postStatus:SetText("Could not identify this item."); return end
+    local isCommodity = itemStatus == 2
+    local post = isCommodity and ah.PostCommodity or ah.PostItem
+    if type(post) ~= "function" then postStatus:SetText("Posting is unavailable on this client."); return end
+    local ok, needsConfirmation
+    if isCommodity then
+      ok, needsConfirmation = pcall(post, location, duration, quantity, copper)
+    else
+      ok, needsConfirmation = pcall(post, location, duration, quantity, nil, copper)
+    end
+    if not ok then
+      postStatus:SetText("Could not post: " .. tostring(needsConfirmation))
+    elseif needsConfirmation then
+      postStatus:SetText("Confirm the posting in the Auction House.")
+    else
+      postStatus:SetText("Posting submitted.")
+    end
+  end
+  postButton:SetScript("OnClick", function() postSelected(nil) end)
+  sellAllButton:SetScript("OnClick", function()
+    local _, stock = findBagStock(activeGroup)
+    if not stock or stock < 1 then postStatus:SetText("No matching items in your bags."); return end
+    postSelected(stock)
+  end)
   local bookSummary = ui.Text(bookHost, "tiny", "muted")
-  bookSummary:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -25)
-  bookSummary:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -25)
+  bookSummary:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -164)
+  bookSummary:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -164)
   bookSummary:SetJustifyH("LEFT")
   bookSummary:Hide()
   local bookHeader = CreateFrame("Frame", nil, bookHost)
-  bookHeader:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 2, -42)
-  bookHeader:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -2, -42)
+  bookHeader:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 2, -182)
+  bookHeader:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -2, -182)
   bookHeader:SetHeight(18)
   local function headerText(text, width, point, relativePoint, x)
     local label = ui.Text(bookHeader, "tiny", "muted", "semi")
@@ -539,8 +848,26 @@ local function buildTab(panel, ui)
   end
 
   local function refreshOfferbook(group)
+    local oldKey = groupPriceKey(activeGroup)
+    local nextKey = groupPriceKey(group)
+    if nextKey ~= oldKey then
+      activeGroup = group
+      priceManuallyEdited = false
+      setPriceCopper(nil)
+      local savedQuantity
+      if group and MidasAuctionsDB and type(MidasAuctionsDB.itemQuantities) == "table" then
+        savedQuantity = MidasAuctionsDB.itemQuantities[nextKey]
+      end
+      quantityInput:SetText(tostring(savedQuantity or 1))
+    else
+      activeGroup = group
+    end
+    postStatus:SetText("")
+    updateSalesLock()
     for i = 1, #depthRows do depthRows[i]:Hide() end
     if not group or not group.marketKey then
+      stockInfo:SetText("In your bags: 0 · Listed: 0")
+      depositInfo:SetText("Deposit: —")
       bookIcon:Hide()
       bookSummary:Hide()
       bookHeader:Hide()
@@ -552,6 +879,22 @@ local function buildTab(panel, ui)
     end
     local api = _G.MidasAPI
     local depth = api and api.GetDepth and api.GetDepth(group.marketKey)
+    local lowestPrice = liveAuctionPrice(group.marketKey)
+    if not lowestPrice and depth and depth.levels and depth.levels[1] then
+      lowestPrice = tonumber(depth.levels[1].price)
+    end
+    if lowestPrice and not priceManuallyEdited and not priceHasFocus() then
+      setPriceCopper(lowestPrice)
+    elseif not lowestPrice and nextKey ~= oldKey then
+      postStatus:SetText("No live Auction House price; enter one manually.")
+    end
+    local _, bagStock = findBagStock(group)
+    local listedStock = 0
+    for _, auction in ipairs(group.auctions) do
+      if not auction.sold then listedStock = listedStock + (tonumber(auction.count) or 0) end
+    end
+    stockInfo:SetText("In your bags: " .. tostring(bagStock or 0) .. " · Listed: " .. tostring(listedStock))
+    recalculateDeposit()
     local levels = depth and depth.levels or {}
     local ownAtPrice = {}
     for _, auction in ipairs(group.auctions) do
@@ -565,10 +908,12 @@ local function buildTab(panel, ui)
         end
       end
     end
+    local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
+      or (GetItemIcon and GetItemIcon(group.itemID)))
+    if icon then bookIcon:SetTexture(icon); bookIcon:Show() else bookIcon:Hide() end
     if #levels == 0 and not next(ownAtPrice) then
       bookTitle:SetText(group.name)
       bookTitle:Show()
-      bookIcon:Hide()
       bookSummary:SetText("No offer book in Midas' latest scan.")
       bookSummary:Show()
       bookHeader:Hide()
@@ -576,9 +921,6 @@ local function buildTab(panel, ui)
       bookMessage:Hide()
       return
     end
-    local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
-      or (GetItemIcon and GetItemIcon(group.itemID)))
-    if icon then bookIcon:SetTexture(icon); bookIcon:Show() else bookIcon:Hide() end
     bookTitle:SetText(group.name)
     bookTitle:Show()
     bookSummary:SetText(#levels > 0 and (tostring(#levels) .. " price levels · latest scan")
@@ -821,7 +1163,8 @@ local function buildTab(panel, ui)
         or (GetItemIcon and GetItemIcon(group.itemID)))
       if icon then itemRow.icon:SetTexture(icon); itemRow.icon:Show() else itemRow.icon:SetTexture(nil); itemRow.icon:Hide() end
       itemRow.price:SetText(groupOwnLow and money(ui, groupOwnLow) or "")
-      local marketPrice = liveAuctionPrice(group.marketKey)
+      local marketPrice = groupActive > 0 and liveAuctionPrice(group.marketKey) or nil
+      if marketPrice and groupOwnLow then marketPrice = math.max(marketPrice, groupOwnLow) end
       local difference = marketPrice and groupOwnLow and (marketPrice - groupOwnLow) or nil
       local currentText = ""
       if marketPrice then
