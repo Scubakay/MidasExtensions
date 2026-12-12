@@ -279,16 +279,20 @@ local function buildTab(panel, ui)
     header:SetWidth(math.max(1, self:GetWidth() - 14))
   end)
   local headers = {
-    { "Qty / Item", 4, "LEFT", 100 },
-    { "Your low", -370, "RIGHT", 76 },
-    { "Current / undercut", -236, "RIGHT", 130 },
-    { "On Sale", -78, "RIGHT", 76 },
-    { "Incoming", 0, "RIGHT", 76 },
+    { "Your low", -370, "RIGHT" },
+    { "Current / undercut", -236, "RIGHT" },
+    { "On Sale", -78, "RIGHT" },
+    { "Incoming", 0, "RIGHT" },
   }
+  local itemHeader = ui.Text(header, "tiny", "muted", "semi")
+  itemHeader:SetText("Qty / Item")
+  itemHeader:SetPoint("TOPLEFT", header, "TOPLEFT", 4, -2)
+  itemHeader:SetPoint("TOPRIGHT", header, "TOPRIGHT", -450, -2)
+  itemHeader:SetJustifyH("LEFT")
   for _, h in ipairs(headers) do
     local label = ui.Text(header, "tiny", "muted", "semi")
     label:SetText(h[1])
-    label:SetWidth(h[4] > 0 and h[4] or 1)
+    label:SetWidth(label:GetStringWidth())
     label:SetJustifyH(h[3])
     if h[3] == "LEFT" then label:SetPoint("TOPLEFT", header, "TOPLEFT", h[2], -2)
     else label:SetPoint("TOPRIGHT", header, "TOPRIGHT", h[2], -2) end
@@ -560,7 +564,7 @@ local function buildTab(panel, ui)
     row.icon:SetPoint("LEFT", row, "LEFT", 43, 0)
     row.listing = ui.Text(row, "small", "text", "medium")
     row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
-    row.listing:SetPoint("RIGHT", row, "RIGHT", -430, 0)
+    row.listing:SetPoint("RIGHT", row, "RIGHT", -450, 0)
     row.listing:SetJustifyH("LEFT")
     row.listing:SetWordWrap(false)
 
