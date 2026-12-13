@@ -687,6 +687,67 @@ local function makePriceChart(parent, ui, palette)
   end
 end
 
+local function makeItemLinks(parent, ui)
+  local bar = CreateFrame("Frame", nil, parent)
+  bar:SetHeight(20)
+  local descriptors = {
+    { "Chart", "accent", "Open the item's price history." },
+    { "Tree", "mint", "Choose Craft tree in the item's menu." },
+    { "Book", "blue", "Choose Offer book in the item's menu to see the last Midas scan." },
+    { "Heat", "teal", "Choose Heat map in the item's menu." },
+    { "Trades", "green", "Choose Your trades in the item's menu." },
+    { "Stock", "purple", "Choose Your stock in the item's menu." },
+    { "+ Watch", "accent", "Add or remove the item from the watchlist in its menu." },
+  }
+  local item
+  local chips = {}
+  for i, descriptor in ipairs(descriptors) do
+    local label, color, tip = unpack(descriptor)
+    local chart = i == 1
+    local watch = i == #descriptors
+    local chip = ui.Chip(bar, 20, true)
+    chip.width = chip:Set(label, nil, color, watch)
+    chip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    chip:SetScript("OnClick", function(_, mouseButton)
+      if not item then return end
+      if chart and mouseButton == "LeftButton" then
+        ui.OpenChart(item)
+      else
+        ui.ItemMenu(item)
+      end
+    end)
+    ui.HelpTip(chip, label, { tip })
+    chips[i] = chip
+  end
+  local function layout()
+    local width = bar:GetWidth()
+    if width <= 0 then return end
+    local x, y = 0, 0
+    for _, chip in ipairs(chips) do
+      if x > 0 and x + chip.width > width then x, y = 0, y + 26 end
+      chip:ClearAllPoints()
+      chip:SetPoint("TOPLEFT", bar, "TOPLEFT", x, -y)
+      x = x + chip.width + 6
+    end
+    if bar:GetHeight() ~= y + 20 then bar:SetHeight(y + 20) end
+  end
+  bar:SetScript("OnSizeChanged", layout)
+  local previousWatchLabel = "+ Watch"
+  return bar, function(selected)
+    item = selected
+    bar:SetShown(item ~= nil)
+    if not item then return end
+    local watched = MidasAPI.Has("watchlist") and MidasAPI.IsWatched(item)
+    local label = watched and "Watched" or "+ Watch"
+    if label ~= previousWatchLabel then
+      local chip = chips[#chips]
+      chip.width = chip:Set(label, nil, "accent", true)
+      previousWatchLabel = label
+      layout()
+    end
+  end
+end
+
 local function buildTab(panel, ui)
   local refreshButton = ui.Button(panel, "Refresh", 88, 24)
   refreshButton:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, -1)
@@ -855,10 +916,14 @@ local function buildTab(panel, ui)
   bookIcon:SetAllPoints()
   bookIconFrame:Hide()
 
+  local itemLinks, updateItemLinks = makeItemLinks(bookHost, ui)
+  itemLinks:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -43)
+  itemLinks:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -43)
+
   local palette = ui.Colors()
   local priceSummary = CreateFrame("Frame", nil, bookHost)
-  priceSummary:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -44)
-  priceSummary:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -44)
+  priceSummary:SetPoint("TOPLEFT", itemLinks, "BOTTOMLEFT", 0, -6)
+  priceSummary:SetPoint("TOPRIGHT", itemLinks, "BOTTOMRIGHT", 0, -6)
   priceSummary:SetHeight(34)
   local function pricePair(y)
     local left = ui.Text(priceSummary, 12, "sub")
@@ -883,6 +948,7 @@ local function buildTab(panel, ui)
 
   local function refreshScanPrices(group)
     local item = group and (group.link or group.itemID)
+    updateItemLinks(item)
     priceSummary:SetShown(item ~= nil)
     priceChart:SetShown(item ~= nil)
     if not item then return end

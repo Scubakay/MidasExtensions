@@ -25,6 +25,8 @@ Right-click a bag icon to add or remove a favorite. Favorites are saved across s
 
 Above the selling form, the selected item shows its bag and listed counts, Midas current and fair prices, sell odds at fair, and crafting costs and returns where available. The one-week chart plots daily scan lows, the current fair-price reference, and scanned quantities. Hover the item icon to see its full tooltip.
 
+The selected item has Midas-style chips for **Chart**, **Tree**, **Book**, **Heat**, **Trades**, **Stock**, and **Watch**. **Chart** opens the item directly in Charts. The other chips open the item's Midas menu, where their actions appear when available.
+
 The deposit appears beside the duration selector and updates with the selected quantity and duration. On WoW Forever, a tilde marks an estimate based on vendor value when the client cannot quote a deposit.
 
 After the Auction House confirms a post from the selling form, the posted item's offer book gets the next available search.
