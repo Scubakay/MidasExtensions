@@ -10,6 +10,26 @@ local modernAH = C_AuctionHouse ~= nil and C_AuctionHouse.ReplicateItems ~= nil
 local auctionHouseOpen = false
 local auctionCut = 0.05
 local captureAuctions
+local updateMarket
+local handleMarketEvent
+local marketQuotes = {}
+local marketErrors = {}
+local marketRequest
+local nextOwnedQuery = 0
+local ownedQueryPending = false
+local nextMarketQuery = 0
+local lastMarketQuery = {}
+local sendingLegacySearch = false
+local OWNED_REFRESH_INTERVAL = 10
+local SELECTED_REFRESH_INTERVAL = 5
+local MARKET_REFRESH_INTERVAL = 15
+local MARKET_STALE_AFTER = 20
+
+local function isMidasScanning()
+  local api = _G.MidasAPI
+  local scan = api and api.Has and api.Has("scan.state") and api.GetScanState and api.GetScanState()
+  return scan and scan.active
+end
 
 local function isNeutralAuctionHouse()
   -- The game exposes the auctioneer's faction through the interacted NPC.
@@ -27,15 +47,6 @@ local function netProceeds(gross)
   gross = tonumber(gross) or 0
   if gross <= 0 then return 0 end
   return gross - math.floor(gross * auctionCut)
-end
-
-local function liveAuctionPrice(item)
-  local api = _G.MidasAPI
-  if not (item and api and type(api.GetLivePrice) == "function") then return nil end
-  local ok, live = pcall(api.GetLivePrice, item)
-  if not (ok and type(live) == "table") then return nil end
-  local current = tonumber(live.current) or tonumber(live.low)
-  return current and current > 0 and current or nil
 end
 
 local function formatCopper(copper)
@@ -79,14 +90,22 @@ local function modernPriceTotal(item, amount, quantity)
 end
 
 local function requestAuctions()
-  if not auctionHouseOpen then return end
+  if not auctionHouseOpen or marketRequest or GetTime() < nextOwnedQuery or isMidasScanning() then return end
   if modernAH then
-    if C_AuctionHouse.QueryOwnedAuctions then
-      pcall(C_AuctionHouse.QueryOwnedAuctions, {})
-    end
+    if not C_AuctionHouse.QueryOwnedAuctions then return end
+    if C_AuctionHouse.IsThrottledMessageSystemReady
+      and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
+    nextOwnedQuery = GetTime() + OWNED_REFRESH_INTERVAL
+    ownedQueryPending = false
+    pcall(C_AuctionHouse.QueryOwnedAuctions, {})
   elseif type(GetOwnerAuctionItems) == "function" then
+    nextOwnedQuery = GetTime() + OWNED_REFRESH_INTERVAL
+    ownedQueryPending = false
     GetOwnerAuctionItems()
+  else
+    return
   end
+  nextMarketQuery = math.max(nextMarketQuery, GetTime() + 1)
 end
 
 local auctionEvents = CreateFrame("Frame")
@@ -95,30 +114,56 @@ local function safeRegister(event)
 end
 safeRegister("AUCTION_HOUSE_SHOW")
 safeRegister("AUCTION_HOUSE_CLOSED")
-safeRegister(modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED_LIST_UPDATE")
+local ownedUpdateEvent = modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED_LIST_UPDATE"
+safeRegister(ownedUpdateEvent)
 safeRegister("GET_ITEM_INFO_RECEIVED")
-auctionEvents:SetScript("OnEvent", function(_, event)
+if modernAH then
+  safeRegister("ITEM_SEARCH_RESULTS_UPDATED")
+  safeRegister("ITEM_SEARCH_RESULTS_ADDED")
+  safeRegister("COMMODITY_SEARCH_RESULTS_UPDATED")
+  safeRegister("COMMODITY_SEARCH_RESULTS_ADDED")
+  safeRegister("AUCTION_HOUSE_NEW_RESULTS_RECEIVED")
+  safeRegister("AUCTION_HOUSE_AUCTION_CREATED")
+  safeRegister("AUCTION_CANCELED")
+else
+  safeRegister("AUCTION_ITEM_LIST_UPDATE")
+end
+auctionEvents:SetScript("OnEvent", function(_, event, ...)
   if event == "AUCTION_HOUSE_SHOW" then
     auctionHouseOpen = true
+    ownedQueryPending = true
+    nextOwnedQuery = GetTime() + (modernAH and 1 or 0.1)
+    marketQuotes, lastMarketQuery, marketRequest = {}, {}, nil
+    marketErrors = {}
+    nextMarketQuery = nextOwnedQuery
     auctionGroups = nil
     updateAuctionCut()
     if refreshTab then refreshTab() end
     if C_Timer and C_Timer.After then
-      C_Timer.After(modernAH and 1 or 0.1, requestAuctions)
+      C_Timer.After(modernAH and 1 or 0.1, function()
+        if ownedQueryPending then requestAuctions() end
+      end)
     else
+      nextOwnedQuery = GetTime()
       requestAuctions()
     end
   elseif event == "AUCTION_HOUSE_CLOSED" then
     auctionHouseOpen = false
+    ownedQueryPending = false
+    marketRequest = nil
     if refreshTab then refreshTab() end
-  elseif refreshTab then
-    if event == (modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED_LIST_UPDATE") and captureAuctions then
-      captureAuctions()
-    end
-    auctionGroups = nil
-    refreshTab()
-  elseif event == (modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED_LIST_UPDATE") and captureAuctions then
-    captureAuctions()
+  elseif event == ownedUpdateEvent then
+    if not auctionHouseOpen then return end
+    nextOwnedQuery = GetTime() + OWNED_REFRESH_INTERVAL
+    ownedQueryPending = false
+    if captureAuctions then captureAuctions() end
+    if refreshTab then refreshTab() end
+  elseif event == "AUCTION_HOUSE_AUCTION_CREATED" or event == "AUCTION_CANCELED" then
+    ownedQueryPending = true
+  elseif event == "GET_ITEM_INFO_RECEIVED" then
+    if refreshTab then refreshTab() end
+  elseif handleMarketEvent then
+    handleMarketEvent(event, ...)
   end
 end)
 
@@ -173,6 +218,7 @@ local function readAuction(index, ui)
       quality = tonumber(quality),
       key = info.itemLink or itemID or name,
       itemID = itemID,
+      auctionItemKey = info.itemKey,
       link = info.itemLink,
       marketKey = info.itemLink or itemID,
       count = quantity,
@@ -244,6 +290,11 @@ local function itemLinkPayload(link)
   return type(link) == "string" and link:match("|H(item:[^|]+)|h") or nil
 end
 
+local function itemSuffix(link)
+  local payload = itemLinkPayload(link) or ""
+  return tonumber(payload:match("^item:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:]*)")) or 0
+end
+
 captureAuctions = function()
   if not MidasAuctionsDB then MidasAuctionsDB = {} end
   if type(MidasAuctionsDB.characters) ~= "table" then MidasAuctionsDB.characters = {} end
@@ -260,6 +311,172 @@ captureAuctions = function()
   snapshot.updated = time and time() or 0
   MidasAuctionsDB.characters[key] = snapshot
   auctionGroups = nil
+end
+
+local function marketKey(itemKey)
+  return table.concat({ itemKey.itemID, itemKey.itemLevel or 0, itemKey.itemSuffix or 0,
+    itemKey.battlePetSpeciesID or 0 }, ":")
+end
+
+local function groupMarketKey(group)
+  if modernAH then
+    return group.auctionItemKey and marketKey(group.auctionItemKey)
+  end
+  if group.itemID then return group.marketKey or group.itemID end
+end
+
+local function knownAuctionItemKey(auction, knownKeys)
+  local key = auction.auctionItemKey or knownKeys[auction.marketKey]
+  if key or not (auction.itemID and C_AuctionHouse.GetItemKeyInfo) then return key end
+  local baseKey = { itemID = auction.itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+  local info = C_AuctionHouse.GetItemKeyInfo(baseKey)
+  if info and not info.isEquipment and not info.isPet then return baseKey end
+end
+
+local function quoteStatus(quote)
+  if not auctionHouseOpen then return quote and "Cached" or "AH closed" end
+  if not quote then return "Waiting for prices" end
+  if GetTime() - quote.checked >= MARKET_STALE_AFTER then return "Stale" end
+  return quote.partial and "Partial results" or "Live"
+end
+
+local function suggestedPrice(quote)
+  local status = quoteStatus(quote)
+  if status == "Live" or (modernAH and status == "Partial results") then
+    return quote.competitor or quote.low
+  end
+end
+
+local function incompleteResults(check, key)
+  if not check then return false end
+  local ok, full = pcall(check, key)
+  return not ok or not full
+end
+
+local function matchesMarketItem(request, resultKey)
+  if type(resultKey) ~= "table" or resultKey.itemID ~= request.itemID then return false end
+  if marketKey(resultKey) == request.key then return true end
+  local itemKey = request.itemKey
+  if (resultKey.itemSuffix or 0) ~= (itemKey.itemSuffix or 0)
+    or (resultKey.battlePetSpeciesID or 0) ~= (itemKey.battlePetSpeciesID or 0) then return false end
+  -- The client can return a different level for a plain item. Gear must match
+  -- the exact level because it changes which other auctions are comparable.
+  local info = C_AuctionHouse.GetItemKeyInfo and C_AuctionHouse.GetItemKeyInfo(resultKey)
+  return info and not info.isEquipment and not info.isPet
+end
+
+handleMarketEvent = function(event, resultKey)
+  local request = marketRequest
+  if not request or not auctionHouseOpen then return end
+  local levels, byPrice = {}, {}
+  local function add(price, quantity, ownQuantity)
+    if not price or price <= 0 or not quantity or quantity <= 0 then return end
+    local level = byPrice[price]
+    if not level then
+      level = { price = price, qty = 0, auctions = 0, ownQty = 0 }
+      byPrice[price] = level
+      levels[#levels + 1] = level
+    end
+    level.qty = level.qty + quantity
+    level.auctions = level.auctions + 1
+    level.ownQty = level.ownQty + math.min(quantity, ownQuantity or 0)
+  end
+
+  local partial
+  if modernAH then
+    local ah = C_AuctionHouse
+    if event == "AUCTION_HOUSE_NEW_RESULTS_RECEIVED" then
+      if not matchesMarketItem(request, resultKey) then return end
+      -- Read the completed buffers after the client has dispatched its result events.
+      C_Timer.After(0, function()
+        if marketRequest ~= request then return end
+        local info = ah.GetItemKeyInfo and ah.GetItemKeyInfo(resultKey)
+        if info and info.isCommodity then
+          handleMarketEvent("COMMODITY_SEARCH_RESULTS_UPDATED", resultKey.itemID)
+        else
+          handleMarketEvent("ITEM_SEARCH_RESULTS_UPDATED", resultKey)
+        end
+      end)
+      return
+    end
+    if (event == "COMMODITY_SEARCH_RESULTS_UPDATED" or event == "COMMODITY_SEARCH_RESULTS_ADDED")
+      and resultKey == request.itemID then
+      for i = 1, ah.GetNumCommoditySearchResults(resultKey) do
+        local result = ah.GetCommoditySearchResultInfo(resultKey, i)
+        if result then add(result.unitPrice, result.quantity, result.numOwnerItems) end
+      end
+      partial = incompleteResults(ah.HasFullCommoditySearchResults, resultKey)
+    elseif (event == "ITEM_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_ADDED")
+      and matchesMarketItem(request, resultKey) then
+      for i = 1, ah.GetNumItemSearchResults(resultKey) do
+        local result = ah.GetItemSearchResultInfo(resultKey, i)
+        if result and result.buyoutAmount then
+          local quantity = math.max(1, result.quantity or 1)
+          add(math.floor(result.buyoutAmount / quantity), quantity,
+            result.containsAccountItem and quantity or (result.containsOwnerItem and quantity or 0))
+        end
+      end
+      partial = incompleteResults(ah.HasFullItemSearchResults, resultKey)
+    else
+      return
+    end
+  elseif event == "AUCTION_ITEM_LIST_UPDATE" then
+    local batch, total = GetNumAuctionItems("list")
+    local player = UnitName("player")
+    for i = 1, batch do
+      local name, _, quantity, _, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID =
+        GetAuctionItemInfo("list", i)
+      -- The legacy result event is shared with the Browse tab and other addons.
+      if name and name ~= request.name then return end
+      local link = type(GetAuctionItemLink) == "function" and GetAuctionItemLink("list", i)
+      if tonumber(itemID) == request.itemID and itemSuffix(link) == request.suffix
+        and quantity and quantity > 0 and buyout then
+        add(math.floor(buyout / quantity), quantity, owner == player and quantity or 0)
+      end
+    end
+    -- Legacy browse results only expose one page at a time.
+    partial = (total or batch) > batch
+  else
+    return
+  end
+
+  table.sort(levels, function(a, b) return a.price < b.price end)
+  local competitor
+  for _, level in ipairs(levels) do
+    if level.qty > level.ownQty then
+      competitor = level.price
+      break
+    end
+  end
+  marketQuotes[request.key] = { levels = levels, competitor = competitor,
+    low = levels[1] and levels[1].price, partial = partial, checked = GetTime() }
+  marketErrors[request.key] = nil
+  marketRequest = nil
+  if refreshTab then refreshTab() end
+end
+
+auctionEvents:SetScript("OnUpdate", function(self, elapsed)
+  if not auctionHouseOpen then return end
+  self.marketElapsed = (self.marketElapsed or 0) + elapsed
+  if self.marketElapsed < 0.25 then return end
+  self.marketElapsed = 0
+  if marketRequest and GetTime() >= marketRequest.deadline then
+    marketErrors[marketRequest.key] = "Auction House did not return results"
+    lastMarketQuery[marketRequest.key] = GetTime()
+    marketRequest = nil
+  end
+  if isMidasScanning() then return end
+  if ownedQueryPending then requestAuctions() end
+  if updateMarket then updateMarket() end
+end)
+
+if not modernAH and hooksecurefunc and type(QueryAuctionItems) == "function" then
+  hooksecurefunc("QueryAuctionItems", function()
+    if not sendingLegacySearch and auctionHouseOpen then
+      marketRequest = nil
+      nextMarketQuery = GetTime() + 5
+    end
+  end)
 end
 
 local function buildTab(panel, ui)
@@ -626,6 +843,16 @@ local function buildTab(panel, ui)
     local group = activeGroup
     if not group then postStatus:SetText("Select an item first."); return end
     if not auctionHouseOpen then postStatus:SetText("Open the Auction House to post."); return end
+    local quote = marketQuotes[groupMarketKey(group)]
+    if not priceManuallyEdited then
+      local suggested = suggestedPrice(quote)
+      if not suggested or suggested ~= readPriceCopper() then
+        setPriceCopper(suggested)
+        postStatus:SetText(suggested and "Market price changed. Review it and click again."
+          or "Wait for a fresh Auction House price or enter one manually.")
+        return
+      end
+    end
     local copper = readPriceCopper()
     if not copper or copper <= 0 then postStatus:SetText("Enter a valid price above zero."); return end
     if copper <= 0 then postStatus:SetText("Enter a unit price above zero."); return end
@@ -754,6 +981,8 @@ local function buildTab(panel, ui)
   local rows, colors = {}, ui.Colors()
   local selectedKey
   local refresh
+  local selectedMarketGroup
+  local nextStatusRefresh = 0
   local selectedCharacters
   local filterButton = ui.Button(leftPane, "Characters: All", 140, 24)
   filterButton:SetPoint("TOPRIGHT", leftPane, "TOPRIGHT", -14, -1)
@@ -862,7 +1091,7 @@ local function buildTab(panel, ui)
     else
       activeGroup = group
     end
-    postStatus:SetText("")
+    if nextKey ~= oldKey then postStatus:SetText("") end
     updateSalesLock()
     for i = 1, #depthRows do depthRows[i]:Hide() end
     if not group or not group.marketKey then
@@ -877,16 +1106,12 @@ local function buildTab(panel, ui)
       bookMessage:Show()
       return
     end
-    local api = _G.MidasAPI
-    local depth = api and api.GetDepth and api.GetDepth(group.marketKey)
-    local lowestPrice = liveAuctionPrice(group.marketKey)
-    if not lowestPrice and depth and depth.levels and depth.levels[1] then
-      lowestPrice = tonumber(depth.levels[1].price)
-    end
-    if lowestPrice and not priceManuallyEdited and not priceHasFocus() then
-      setPriceCopper(lowestPrice)
-    elseif not lowestPrice and nextKey ~= oldKey then
-      postStatus:SetText("No live Auction House price; enter one manually.")
+    local key = groupMarketKey(group)
+    local quote = marketQuotes[key]
+    local status = quoteStatus(quote)
+    if not priceManuallyEdited and not priceHasFocus() then
+      local suggested = suggestedPrice(quote)
+      if (suggested or 0) ~= readPriceCopper() then setPriceCopper(suggested) end
     end
     local _, bagStock = findBagStock(group)
     local listedStock = 0
@@ -895,26 +1120,31 @@ local function buildTab(panel, ui)
     end
     stockInfo:SetText("In your bags: " .. tostring(bagStock or 0) .. " · Listed: " .. tostring(listedStock))
     recalculateDeposit()
-    local levels = depth and depth.levels or {}
-    local ownAtPrice = {}
-    for _, auction in ipairs(group.auctions) do
-      if not auction.sold then
-        local price = math.floor((tonumber(auction.unitPrice) or 0) + 0.5)
-        if price > 0 then
-          local own = ownAtPrice[price] or { units = 0, auctions = 0 }
-          own.units = own.units + (tonumber(auction.count) or 0)
-          own.auctions = own.auctions + 1
-          ownAtPrice[price] = own
-        end
-      end
-    end
+    local displayLevels = quote and quote.levels or {}
     local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
       or (GetItemIcon and GetItemIcon(group.itemID)))
     if icon then bookIcon:SetTexture(icon); bookIcon:Show() else bookIcon:Hide() end
-    if #levels == 0 and not next(ownAtPrice) then
+    if #displayLevels == 0 then
       bookTitle:SetText(group.name)
       bookTitle:Show()
-      bookSummary:SetText("No offer book in Midas' latest scan.")
+      local emptyStatus = status
+      if auctionHouseOpen then
+        if not key then
+          emptyStatus = "Auction House item key unavailable"
+        elseif isMidasScanning() then
+          emptyStatus = "Waiting for Midas scan"
+        elseif modernAH and not C_AuctionHouse.SendSearchQuery then
+          emptyStatus = "Item searches unavailable on this client"
+        elseif marketErrors[key] then
+          emptyStatus = marketErrors[key]
+        elseif marketRequest and marketRequest.key == key then
+          emptyStatus = "Waiting for Auction House response"
+        elseif modernAH and C_AuctionHouse.IsThrottledMessageSystemReady
+          and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+          emptyStatus = "Waiting for Auction House readiness"
+        end
+      end
+      bookSummary:SetText(quote and ("No buyouts found · " .. status) or emptyStatus)
       bookSummary:Show()
       bookHeader:Hide()
       bookDivider:Hide()
@@ -923,46 +1153,19 @@ local function buildTab(panel, ui)
     end
     bookTitle:SetText(group.name)
     bookTitle:Show()
-    bookSummary:SetText(#levels > 0 and (tostring(#levels) .. " price levels · latest scan")
-      or "Your active asks · no scan depth")
     bookSummary:Show()
     bookHeader:Show()
     bookDivider:Show()
     bookMessage:Hide()
-    local displayLevels = {}
-    for _, level in ipairs(levels) do
-      local price = tonumber(level.price)
-      if price then
-        local own = ownAtPrice[price] or { units = 0, auctions = 0 }
-        local item = {
-          price = price,
-          qty = math.max(tonumber(level.qty) or 0, own.units),
-          auctions = math.max(tonumber(level.auctions) or 0, own.auctions),
-          ownQty = own.units,
-        }
-        displayLevels[#displayLevels + 1] = item
-        ownAtPrice[price] = nil
-      end
-    end
-    for price, own in pairs(ownAtPrice) do
-      displayLevels[#displayLevels + 1] = {
-        price = price, qty = own.units, auctions = own.auctions,
-        ownQty = own.units,
-      }
-    end
-    table.sort(displayLevels, function(a, b) return a.price < b.price end)
-
-    local cumulative, totalAuctions, shownLevels = 0, 0, math.min(#displayLevels, 20)
+    local cumulative, shownLevels = 0, math.min(#displayLevels, 20)
     for i = 1, shownLevels do
       local level = displayLevels[i]
       level.previous = cumulative
       cumulative = cumulative + (tonumber(level.qty) or 0)
       level.cum = cumulative
-      totalAuctions = totalAuctions + (tonumber(level.auctions) or 0)
     end
-    bookSummary:SetText(tostring(shownLevels) .. " price levels · " .. tostring(totalAuctions)
-      .. " auctions · " .. tostring(cumulative) .. " units · "
-      .. (#levels > 0 and "latest scan" or "active asks"))
+    bookSummary:SetText(tostring(shownLevels) .. " price levels · " .. tostring(cumulative)
+      .. " units · " .. status .. " · " .. math.floor(GetTime() - quote.checked) .. "s ago")
 
     local maxCumulative = cumulative
     for i = 1, shownLevels do
@@ -1052,8 +1255,14 @@ local function buildTab(panel, ui)
     row:SetScript("OnLeave", function() ui.HideTip() end)
     row:SetScript("OnClick", function(self, button)
       if self.groupKey then
+        local changed = selectedKey ~= self.groupKey
         selectedKey = self.groupKey
         refresh()
+        if changed and selectedMarketGroup then
+          local key = groupMarketKey(selectedMarketGroup)
+          if key then lastMarketQuery[key] = nil end
+          if updateMarket then updateMarket() end
+        end
       end
       if button == "RightButton" and (self.itemID or self.link) then
         ui.ItemMenu(self.itemID or self.link)
@@ -1072,6 +1281,16 @@ local function buildTab(panel, ui)
       groups, groupsByKey = {}, {}
       local characters = MidasAuctionsDB and MidasAuctionsDB.characters or {}
       local faction = playerFaction()
+      local knownKeys = {}
+      if modernAH then
+        for _, snapshot in pairs(characters) do
+          for _, auction in ipairs(snapshot.auctions or {}) do
+            if auction.marketKey and auction.auctionItemKey then
+              knownKeys[auction.marketKey] = auction.auctionItemKey
+            end
+          end
+        end
+      end
       for characterKey, snapshot in pairs(characters) do
         if faction and snapshot.faction == faction and (not selectedCharacters or selectedCharacters[characterKey]) then
           for _, auction in ipairs(snapshot.auctions or {}) do
@@ -1080,6 +1299,7 @@ local function buildTab(panel, ui)
             local group = groupsByKey[key]
             if not group then
               group = { key = key, itemID = auction.itemID, link = auction.link, marketKey = auction.marketKey,
+                auctionItemKey = modernAH and knownAuctionItemKey(auction, knownKeys) or nil,
                 name = auction.name, quality = auction.quality, characterKey = characterKey,
                 characterName = snapshot.name or characterKey, auctions = {} }
               groupsByKey[key] = group
@@ -1110,6 +1330,7 @@ local function buildTab(panel, ui)
       selectedGroup = groups[1]
       selectedKey = selectedGroup and selectedGroup.key or nil
     end
+    selectedMarketGroup = selectedGroup
     local onSale, incoming, totalNet, auctionsCount, soldAuctions = 0, 0, 0, 0, 0
     local rowIndex, y = 0, 0
     for _, group in ipairs(groups) do
@@ -1148,6 +1369,7 @@ local function buildTab(panel, ui)
       end
 
       local itemRow = nextRow()
+      group.rowOffset = y
       itemRow.itemID, itemRow.link = group.itemID, group.link
       itemRow.groupKey = group.key
       itemRow.selection:SetShown(group.key == selectedKey)
@@ -1163,16 +1385,20 @@ local function buildTab(panel, ui)
         or (GetItemIcon and GetItemIcon(group.itemID)))
       if icon then itemRow.icon:SetTexture(icon); itemRow.icon:Show() else itemRow.icon:SetTexture(nil); itemRow.icon:Hide() end
       itemRow.price:SetText(groupOwnLow and money(ui, groupOwnLow) or "")
-      local marketPrice = groupActive > 0 and liveAuctionPrice(group.marketKey) or nil
-      if marketPrice and groupOwnLow then marketPrice = math.max(marketPrice, groupOwnLow) end
+      local quote = marketQuotes[groupMarketKey(group)]
+      local status = quoteStatus(quote)
+      local marketPrice = quote and quote.competitor
       local difference = marketPrice and groupOwnLow and (marketPrice - groupOwnLow) or nil
-      local currentText = ""
+      local currentText = quote and (quote.partial and "None in results" or "No competing buyouts") or "—"
       if marketPrice then
         currentText = formatCopper(marketPrice)
         if difference then
           local sign = difference > 0 and "+" or difference < 0 and "-" or ""
           currentText = currentText .. " (" .. sign .. formatCopper(math.abs(difference)) .. ")"
         end
+      end
+      if quote and status ~= "Live" then
+        currentText = currentText .. (status == "Partial results" and " *" or " · " .. status)
       end
       itemRow.current:SetText(currentText)
       itemRow.net:SetText(groupNet > 0 and money(ui, groupNet) or "")
@@ -1204,10 +1430,72 @@ local function buildTab(panel, ui)
     refreshOfferbook(selectedGroup)
   end
 
-  refreshButton:SetScript("OnClick", function()
-    auctionGroups = nil
+  updateMarket = function()
+    if not panel:IsVisible() then return end
+    local now = GetTime()
+    if now >= nextStatusRefresh then
+      nextStatusRefresh = now + 5
+      refresh()
+    end
+    if not auctionHouseOpen or isMidasScanning() then return end
     requestAuctions()
+    if marketRequest or now < nextMarketQuery then return end
+    if modernAH then
+      if not C_AuctionHouse.SendSearchQuery then return end
+      if C_AuctionHouse.IsThrottledMessageSystemReady
+        and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
+    elseif not (QueryAuctionItems and CanSendAuctionQuery and CanSendAuctionQuery()) then
+      return
+    end
+
+    local group, key, oldest
+    local selected = selectedMarketGroup
+    local selectedKey = selected and groupMarketKey(selected)
+    if selectedKey and now - (lastMarketQuery[selectedKey] or -math.huge) >= SELECTED_REFRESH_INTERVAL then
+      group, key = selected, selectedKey
+    else
+      local top = scroll:GetVerticalScroll()
+      local bottom = top + scroll:GetHeight()
+      local groupVisible
+      for _, candidate in ipairs(auctionGroups or {}) do
+        local candidateKey = groupMarketKey(candidate)
+        local checked = lastMarketQuery[candidateKey] or -math.huge
+        local visible = candidate.rowOffset + GROUP_HEIGHT >= top and candidate.rowOffset <= bottom
+        if candidateKey and candidateKey ~= selectedKey and now - checked >= MARKET_REFRESH_INTERVAL
+          and (not group or (visible and not groupVisible) or (visible == groupVisible and checked < oldest)) then
+          group, key, oldest, groupVisible = candidate, candidateKey, checked, visible
+        end
+      end
+    end
+    if not group then return end
+
+    lastMarketQuery[key] = now
+    nextMarketQuery = now + 1.5
+    marketRequest = { key = key, itemID = group.itemID, itemKey = group.auctionItemKey,
+      name = group.name, deadline = now + 6 }
+    local ok, err
+    if modernAH then
+      local sortOrder = Enum and Enum.AuctionHouseSortOrder
+      ok, err = pcall(C_AuctionHouse.SendSearchQuery, group.auctionItemKey,
+        { { sortOrder = sortOrder and sortOrder.Price or 0, reverseSort = false } }, true)
+    else
+      marketRequest.suffix = itemSuffix(group.link)
+      sendingLegacySearch = true
+      ok, err = pcall(QueryAuctionItems, group.name, nil, nil, 0, false, nil, false, true)
+      sendingLegacySearch = false
+    end
+    if not ok then
+      marketErrors[key] = "Auction House search failed: " .. tostring(err)
+      marketRequest = nil
+      refresh()
+    end
+  end
+
+  refreshButton:SetScript("OnClick", function()
+    ownedQueryPending = true
+    lastMarketQuery = {}
     refresh()
+    updateMarket()
   end)
   refreshTab = refresh
   return function()
@@ -1222,7 +1510,7 @@ local function register()
   local ok, err, field = api.RegisterModule({
     id = MODULE_ID,
     name = MODULE_NAME,
-    version = "0.8.2",
+      version = "0.8.3",
     author = "MidasExtensions",
     api = 4,
     tab = {
@@ -1233,7 +1521,7 @@ local function register()
       Refresh = function()
         if refreshTab then refreshTab() end
       end,
-      Hint = "Click an item to show Midas' offer book on the right; right-click it for item actions.",
+      Hint = "Click an item to refresh its Auction House offer book; right-click it for item actions.",
     },
     events = {
       AH_SHOW = function()

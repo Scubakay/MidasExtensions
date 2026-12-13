@@ -2,7 +2,7 @@
 ## Title: Midas Auctions
 ## Notes: Lists your auctions grouped by item in a Midas tab.
 ## Author: MidasExtensions
-## Version: 0.8.2
+## Version: 0.8.3
 ## Dependencies: Midas
 ## OptionalDeps: Midas_UI
 ## SavedVariables: MidasAuctionsDB
