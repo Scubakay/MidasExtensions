@@ -981,14 +981,6 @@ local function buildTab(panel, ui)
   goldInput:SetScript("OnTextChanged", onPriceChanged)
   silverInput:SetScript("OnTextChanged", onPriceChanged)
   copperInput:SetScript("OnTextChanged", onPriceChanged)
-  quantityInput:SetScript("OnTextChanged", function(self, userInput)
-    if userInput and activeGroup then
-      if not MidasAuctionsDB then MidasAuctionsDB = {} end
-      if type(MidasAuctionsDB.itemQuantities) ~= "table" then MidasAuctionsDB.itemQuantities = {} end
-      MidasAuctionsDB.itemQuantities[groupPriceKey(activeGroup)] = tonumber(self:GetText()) or ""
-    end
-    if recalculateDeposit then recalculateDeposit() end
-  end)
   local durationSelect = ui.Segment(salesForm, {
     { key = 1, label = "2h" }, { key = 2, label = "8h" }, { key = 3, label = "24h" },
   }, function(value)
@@ -999,6 +991,8 @@ local function buildTab(panel, ui)
   durationSelect:Select(duration)
   local postButton = ui.Button(quantityBox, "Post", 54, 24)
   postButton:SetPoint("TOPLEFT", quantityBox, "TOPLEFT", 4, -43)
+  local postingQuantityInfo = ui.Text(quantityBox, "tiny", "accent")
+  postingQuantityInfo:SetPoint("LEFT", postButton, "RIGHT", 6, 0)
   local function addButtonBorder(button, red, green, blue)
     local function edge(point, relativePoint, otherPoint, otherRelativePoint, size, vertical)
       local texture = button:CreateTexture(nil, "OVERLAY", nil, 7)
@@ -1132,27 +1126,56 @@ local function buildTab(panel, ui)
   end
   local function manualQuantity(group)
     if group and MidasAuctionsDB and type(MidasAuctionsDB.itemQuantities) == "table" then
-      return MidasAuctionsDB.itemQuantities[groupPriceKey(group)] or 1
+      local quantity = tonumber(MidasAuctionsDB.itemQuantities[groupPriceKey(group)])
+      if quantity and quantity >= 1 and quantity < math.huge and quantity == math.floor(quantity) then
+        return quantity
+      end
     end
     return 1
   end
-  local sellAll = ui.Checkbox(quantityBox, "Sell all", function(checked)
+  local sellAll
+  local availableQuantity = 0
+  local function postingQuantity(stock)
+    if sellAll.checked then return stock end
+    return math.min(stock, manualQuantity(activeGroup))
+  end
+  local function updateQuantity(stock)
+    availableQuantity = stock or 0
+    postingQuantityInfo:SetText("Posting: " .. postingQuantity(availableQuantity))
+    if not quantityInput:HasFocus() then
+      local text = tostring(sellAll.checked and availableQuantity or manualQuantity(activeGroup))
+      if quantityInput:GetText() ~= text then quantityInput:SetText(text) end
+    end
+    if recalculateDeposit then recalculateDeposit() end
+  end
+  sellAll = ui.Checkbox(quantityBox, "Sell all", function(checked)
     if checked then
       quantityInput:ClearFocus()
       quantityInput:Disable()
-      local _, stock = findBagStock(activeGroup)
-      quantityInput:SetText(tostring(stock or 0))
     else
       quantityInput:Enable()
-      quantityInput:SetText(tostring(manualQuantity(activeGroup)))
     end
+    local _, stock = findBagStock(activeGroup)
+    updateQuantity(stock)
   end)
   sellAll:SetPoint("LEFT", quantityField, "RIGHT", 6, 0)
+  quantityInput:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+  quantityInput:SetScript("OnEditFocusLost", function() updateQuantity(availableQuantity) end)
+  quantityInput:SetScript("OnTextChanged", function(self, userInput)
+    if not userInput or not activeGroup or sellAll.checked then return end
+    local quantity = tonumber(self:GetText())
+    if quantity and quantity >= 1 and quantity < math.huge and quantity == math.floor(quantity) then
+      if not MidasAuctionsDB then MidasAuctionsDB = {} end
+      if type(MidasAuctionsDB.itemQuantities) ~= "table" then MidasAuctionsDB.itemQuantities = {} end
+      MidasAuctionsDB.itemQuantities[groupPriceKey(activeGroup)] = quantity
+    end
+    updateQuantity(availableQuantity)
+  end)
 
   recalculateDeposit = function()
     local group = activeGroup
-    local quantity = tonumber(quantityInput:GetText())
-    if not group or not quantity or quantity < 1 or quantity ~= math.floor(quantity) then
+    local quantity = postingQuantity(availableQuantity)
+    if not group or quantity < 1 then
       depositInfo:SetText("deposit:: —")
       return
     end
@@ -1212,17 +1235,15 @@ local function buildTab(panel, ui)
     if not copper or copper <= 0 then postStatus:SetText("Enter a valid price above zero."); return end
     if copper <= 0 then postStatus:SetText("Enter a unit price above zero."); return end
     local location, stock = findBagStock(group)
+    quantityInput:ClearFocus()
+    updateQuantity(stock)
     if not location then
       postStatus:SetText("Matching item not found in your bags.")
       return
     end
-    local quantity = sellAll.checked and stock or tonumber(quantityInput:GetText())
-    if not quantity or quantity < 1 or quantity ~= math.floor(quantity) then
-      postStatus:SetText("Enter a whole number quantity.")
-      return
-    end
-    if quantity > stock then
-      postStatus:SetText("Only " .. tostring(stock) .. " matching items are in your bags.")
+    local quantity = postingQuantity(stock or 0)
+    if quantity < 1 then
+      postStatus:SetText("No matching items in your bags.")
       return
     end
     local ah = C_AuctionHouse
@@ -1560,13 +1581,11 @@ local function buildTab(panel, ui)
     local oldKey = groupPriceKey(activeGroup)
     local nextKey = groupPriceKey(group)
     if nextKey ~= oldKey then
+      quantityInput:ClearFocus()
       activeGroup = group
       depthScroll:SetVerticalScroll(0)
       priceManuallyEdited = false
       setPriceCopper(nil)
-      if not sellAll.checked then
-        quantityInput:SetText(tostring(manualQuantity(group)))
-      end
     else
       activeGroup = group
     end
@@ -1576,7 +1595,7 @@ local function buildTab(panel, ui)
     for i = 1, #depthRows do depthRows[i]:Hide() end
     if not group or not group.marketKey then
       depthPane:Hide()
-      if sellAll.checked then quantityInput:SetText("0") end
+      updateQuantity(0)
       stockInfo:SetText("In your bags: 0 · Listed: 0")
       depositInfo:SetText("deposit:: —")
       bookIconFrame:Hide()
@@ -1600,16 +1619,12 @@ local function buildTab(panel, ui)
       local _, stock = findBagStock(group)
       bagStock = stock
     end
-    if sellAll.checked then
-      local quantity = tostring(bagStock or 0)
-      if quantityInput:GetText() ~= quantity then quantityInput:SetText(quantity) end
-    end
     local listedStock = 0
     for _, auction in ipairs(group.auctions) do
       if not auction.sold then listedStock = listedStock + (tonumber(auction.count) or 0) end
     end
     stockInfo:SetText("In your bags: " .. tostring(bagStock or 0) .. " · Listed: " .. tostring(listedStock))
-    recalculateDeposit()
+    updateQuantity(bagStock)
     local displayRows = quote and quote.rows or {}
     local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
       or (GetItemIcon and GetItemIcon(group.itemID)))
