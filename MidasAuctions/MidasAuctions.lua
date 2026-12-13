@@ -1610,6 +1610,18 @@ local function buildTab(panel, ui)
   local selectedCharacters
   local filterButton = ui.Button(leftPane, "Characters: All", 140, 24)
   filterButton:SetPoint("TOPRIGHT", leftPane, "TOPRIGHT", -14, -1)
+  local groupAuctions = not MidasAuctionsDB or MidasAuctionsDB.groupAuctions ~= false
+  local groupToggle = ui.Checkbox(leftPane, "Group auctions", function(checked)
+    if not MidasAuctionsDB then MidasAuctionsDB = {} end
+    MidasAuctionsDB.groupAuctions = checked
+    groupAuctions = checked
+    if refresh then
+      scroll:SetVerticalScroll(0)
+      refresh()
+    end
+  end)
+  groupToggle:SetPoint("RIGHT", filterButton, "LEFT", -10, 0)
+  groupToggle:SetChecked(groupAuctions)
   local filterMenu = CreateFrame("Frame", nil, panel, "BackdropTemplate")
   filterMenu:SetFrameStrata("DIALOG")
   filterMenu:SetWidth(190)
@@ -2067,20 +2079,7 @@ local function buildTab(panel, ui)
         return row
       end
 
-      local itemRow = nextRow()
       group.rowOffset = y
-      itemRow.itemID, itemRow.link = group.itemID, group.link
-      itemRow.groupKey = group.key
-      itemRow.group = group
-      itemRow.selection:SetShown(matchesSelection(group, selectedGroup))
-      itemRow:SetHeight(GROUP_HEIGHT)
-      itemRow.character:SetText(onlyCharacter and "" or group.characterName)
-      itemRow.character:SetShown(not onlyCharacter)
-      itemRow.listing:ClearAllPoints()
-      itemRow.listing:SetPoint("LEFT", itemRow.icon, "RIGHT", 5, 0)
-      itemRow.listing:SetPoint("RIGHT", itemRow, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
-      itemRow.listing:SetText(group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r")
-      itemRow.quantity:SetText(groupQuantity > 0 and (tostring(groupQuantity) .. " x") or "")
       local stock = "—"
       local item = group.link or group.itemID
       if group.characterKey == characterKey and item and getItemCount then
@@ -2090,40 +2089,73 @@ local function buildTab(panel, ui)
           stock = string.format("%d (Bank: %d)", bags, math.max(0, total - bags))
         end
       end
-      itemRow.stock:SetText(stock)
       local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
         or (GetItemIcon and GetItemIcon(group.itemID)))
-      if icon then itemRow.icon:SetTexture(icon); itemRow.icon:Show() else itemRow.icon:SetTexture(nil); itemRow.icon:Hide() end
-      itemRow.price:SetText(groupOwnLow and money(ui, groupOwnLow) or "")
       local quote = marketQuotes[groupMarketKey(group)]
       local status = quoteStatus(quote)
       local marketPrice = quote and quote.competitor
-      local difference = marketPrice and groupOwnLow and (marketPrice - groupOwnLow) or nil
-      local currentText = quote and (quote.partial and "None in results" or "No competing buyouts") or "—"
-      if marketPrice then
-        currentText = formatCopper(marketPrice)
-        if difference then
-          local sign = difference > 0 and "+" or difference < 0 and "-" or ""
-          currentText = currentText .. " (" .. sign .. formatCopper(math.abs(difference)) .. ")"
+      local showDetails = groupAuctions and #group.auctions > 1 and expandedAuctions[group.key]
+      local selected = matchesSelection(group, selectedGroup)
+      local function drawItemRow(auction)
+        local label = group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r"
+        local quantity, ownPrice, net, soldNet = groupQuantity, groupOwnLow, groupNet, groupIncoming
+        if auction then
+          label = group.name .. (auction.sold and " |cff999999(Sold)|r" or "")
+          quantity = auction.count or 0
+          ownPrice = not auction.sold and tonumber(auction.unitPrice) or nil
+          if ownPrice and ownPrice <= 0 then ownPrice = nil end
+          local proceeds = netProceeds(auction.price)
+          net, soldNet = auction.sold and 0 or proceeds, auction.sold and proceeds or 0
         end
+        local difference = marketPrice and ownPrice and (marketPrice - ownPrice) or nil
+        local currentText = quote and (quote.partial and "None in results" or "No competing buyouts") or "—"
+        if marketPrice then
+          currentText = formatCopper(marketPrice)
+          if difference then
+            local sign = difference > 0 and "+" or difference < 0 and "-" or ""
+            currentText = currentText .. " (" .. sign .. formatCopper(math.abs(difference)) .. ")"
+          end
+        end
+        if quote and status ~= "Live" then
+          currentText = currentText .. (status == "Partial results" and " *" or " · " .. status)
+        end
+        local row = nextRow()
+        local height = auction and ROW_HEIGHT or GROUP_HEIGHT
+        row:SetHeight(height)
+        row.itemID, row.link = group.itemID, (auction and auction.link) or group.link
+        row.groupKey, row.group = group.key, group
+        row.selection:SetShown(selected)
+        row.character:SetText(onlyCharacter and "" or group.characterName)
+        row.character:SetShown(not onlyCharacter)
+        row.listing:ClearAllPoints()
+        row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
+        row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
+        row.listing:SetText(label)
+        row.quantity:SetText((auction or quantity > 0) and (tostring(quantity) .. " x") or "")
+        row.stock:SetText(stock)
+        row.icon:SetTexture(icon)
+        row.icon:SetShown(icon ~= nil)
+        row.price:SetText(money(ui, ownPrice))
+        row.current:SetText(currentText)
+        row.net:SetText(money(ui, net))
+        row.incoming:SetText(money(ui, soldNet))
+        setItemQualityColor(row.listing, (auction and auction.quality) or group.quality)
+        setColor(row.price, "teal")
+        setColor(row.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
+        setColor(row.net, "text")
+        setColor(row.incoming, "text")
+        setRowExpiry(row, auction or group.auctions[1], group, now)
+        row.expand:SetShown(not auction and #group.auctions > 1)
+        row.expand.text:SetText(showDetails and "−" or "+")
+        y = y + height
       end
-      if quote and status ~= "Live" then
-        currentText = currentText .. (status == "Partial results" and " *" or " · " .. status)
+
+      if groupAuctions then
+        drawItemRow()
+      else
+        for _, auction in ipairs(group.auctions) do drawItemRow(auction) end
       end
-      itemRow.current:SetText(currentText)
-      itemRow.net:SetText(groupNet > 0 and money(ui, groupNet) or "")
-      itemRow.incoming:SetText(groupIncoming > 0 and money(ui, groupIncoming) or "")
-      setItemQualityColor(itemRow.listing, group.quality)
-      setColor(itemRow.quantity, "sub")
-      setColor(itemRow.price, "teal")
-      setColor(itemRow.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
-      setColor(itemRow.net, "text")
-      setColor(itemRow.incoming, "text")
-      setRowExpiry(itemRow, group.auctions[1], group, now)
-      local showDetails = #group.auctions > 1 and expandedAuctions[group.key]
-      itemRow.expand:SetShown(#group.auctions > 1)
-      itemRow.expand.text:SetText(showDetails and "−" or "+")
-      y = y + GROUP_HEIGHT
+      group.rowBottom = y
 
       if showDetails then
         for i, auction in ipairs(group.auctions) do
@@ -2208,7 +2240,7 @@ local function buildTab(panel, ui)
       for _, candidate in ipairs(auctionGroups or {}) do
         local candidateKey = groupMarketKey(candidate)
         local checked = lastMarketQuery[candidateKey] or -math.huge
-        local visible = candidate.rowOffset + GROUP_HEIGHT >= top and candidate.rowOffset <= bottom
+        local visible = candidate.rowBottom >= top and candidate.rowOffset <= bottom
         if candidateKey and candidateKey ~= selectedKey and now - checked >= MARKET_REFRESH_INTERVAL
           and (not group or (visible and not groupVisible) or (visible == groupVisible and checked < oldest)) then
           group, key, oldest, groupVisible = candidate, candidateKey, checked, visible
