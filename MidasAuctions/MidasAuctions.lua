@@ -2,6 +2,8 @@ local MODULE_ID = "midas_auctions"
 local MODULE_NAME = "Auctions"
 local ROW_HEIGHT = 24
 local GROUP_HEIGHT = 24
+local TIME_COLUMN_WIDTH = 62
+local TIME_BAND_MAX = { 30 * 60, 2 * 3600, 12 * 3600, 48 * 3600 }
 local refreshTab
 local scanRevision = 0
 local bagRevision = 0
@@ -260,6 +262,7 @@ local function readAuction(index, ui)
       unitPrice = quantity > 0 and math.floor((price or 0) / quantity) or (price or 0),
       sold = sold,
       timeLeft = info.timeLeft,
+      timeLeftSeconds = info.timeLeftSeconds,
     }
   end
 
@@ -329,11 +332,37 @@ local function itemSuffix(link)
   return tonumber(payload:match("^item:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:]*)")) or 0
 end
 
+local function auctionClock()
+  return GetServerTime and GetServerTime() or time()
+end
+
+local function auctionExpiry(auction, group)
+  if auction.sold or not group.capturedAt or group.capturedAt <= 0 then return end
+  local seconds = tonumber(auction.timeLeftSeconds)
+  if seconds and seconds >= 0 then return group.capturedAt + seconds, false end
+  local band = tonumber(auction.timeLeft)
+  if not band then return end
+  local maximum = TIME_BAND_MAX[group.modernSnapshot and band + 1 or band]
+  if maximum then return group.capturedAt + maximum, true end
+end
+
+local function remainingText(expires, estimated, now)
+  if not expires then return "—" end
+  local seconds = math.max(0, math.ceil(expires - now))
+  if seconds == 0 then return "Elapsed" end
+  local prefix = estimated and "≤" or ""
+  if seconds < 60 then return prefix .. seconds .. "s" end
+  local minutes = (estimated and math.ceil or math.floor)(seconds / 60)
+  if minutes < 60 then return prefix .. minutes .. "m" end
+  return string.format("%s%dh %02dm", prefix, math.floor(minutes / 60), minutes % 60)
+end
+
 captureAuctions = function()
   if not MidasAuctionsDB then MidasAuctionsDB = {} end
   if type(MidasAuctionsDB.characters) ~= "table" then MidasAuctionsDB.characters = {} end
   local key, name, realm = currentCharacter()
-  local snapshot = { name = name, realm = realm, faction = playerFaction(), auctions = {} }
+  local snapshot = { name = name, realm = realm, faction = playerFaction(), auctions = {},
+    updated = auctionClock(), modern = modernAH }
   local total = auctionCount()
   for i = 1, total do
     local auction = readAuction(i)
@@ -342,7 +371,6 @@ captureAuctions = function()
       snapshot.auctions[#snapshot.auctions + 1] = auction
     end
   end
-  snapshot.updated = time and time() or 0
   MidasAuctionsDB.characters[key] = snapshot
   auctionGroups = nil
 end
@@ -727,29 +755,29 @@ local function buildTab(panel, ui)
     header:SetWidth(math.max(1, self:GetWidth() - 14))
   end)
   local headers = {
-    { "Your low", -370, "RIGHT" },
-    { "Current / undercut", -236, "RIGHT" },
-    { "Stock", -156, "RIGHT" },
-    { "On Sale", -78, "RIGHT" },
-    { "Incoming", 0, "RIGHT" },
+    { "Your low", -350 - TIME_COLUMN_WIDTH },
+    { "Current / undercut", -236 - TIME_COLUMN_WIDTH },
+    { "Stock", -156 - TIME_COLUMN_WIDTH },
+    { "On Sale", -78 - TIME_COLUMN_WIDTH },
+    { "Incoming", -TIME_COLUMN_WIDTH },
+    { "Time left", 0 },
   }
   local itemHeader = ui.Text(header, "tiny", "muted", "semi")
   itemHeader:SetText("Qty / Item")
   itemHeader:SetPoint("TOPLEFT", header, "TOPLEFT", 4, -2)
-  itemHeader:SetPoint("TOPRIGHT", header, "TOPRIGHT", -530, -2)
+  itemHeader:SetPoint("TOPRIGHT", header, "TOPRIGHT", -500 - TIME_COLUMN_WIDTH, -2)
   itemHeader:SetJustifyH("LEFT")
   local characterHeader = ui.Text(header, "tiny", "muted", "semi")
   characterHeader:SetText("CHARACTER")
-  characterHeader:SetPoint("RIGHT", header, "RIGHT", -450, -2)
-  characterHeader:SetWidth(74)
+  characterHeader:SetPoint("RIGHT", header, "RIGHT", -430 - TIME_COLUMN_WIDTH, -2)
+  characterHeader:SetWidth(66)
   characterHeader:SetJustifyH("RIGHT")
   for _, h in ipairs(headers) do
     local label = ui.Text(header, "tiny", "muted", "semi")
     label:SetText(h[1])
     label:SetWidth(label:GetStringWidth())
-    label:SetJustifyH(h[3])
-    if h[3] == "LEFT" then label:SetPoint("TOPLEFT", header, "TOPLEFT", h[2], -2)
-    else label:SetPoint("TOPRIGHT", header, "TOPRIGHT", h[2], -2) end
+    label:SetJustifyH("RIGHT")
+    label:SetPoint("TOPRIGHT", header, "TOPRIGHT", h[2], -2)
   end
 
   local bagPanel = ui.Surface(leftPane, "bg1", "border")
@@ -793,11 +821,11 @@ local function buildTab(panel, ui)
   footer.label:SetPoint("LEFT", footer, "LEFT", 0, -1)
   footer.label:SetText("Total")
   footer.net = ui.Text(footer, "small", "text", "semi")
-  footer.net:SetPoint("RIGHT", footer, "RIGHT", -78, -1)
+  footer.net:SetPoint("RIGHT", footer, "RIGHT", -78 - TIME_COLUMN_WIDTH, -1)
   footer.net:SetWidth(76)
   footer.net:SetJustifyH("RIGHT")
   footer.incoming = ui.Text(footer, "small", "text", "semi")
-  footer.incoming:SetPoint("RIGHT", footer, "RIGHT", 0, -1)
+  footer.incoming:SetPoint("RIGHT", footer, "RIGHT", -TIME_COLUMN_WIDTH, -1)
   footer.incoming:SetWidth(76)
   footer.incoming:SetJustifyH("RIGHT")
 
@@ -1554,7 +1582,8 @@ local function buildTab(panel, ui)
     characterHeader:SetShown(not (selectedCharacters and count == 1))
     itemHeader:ClearAllPoints()
     itemHeader:SetPoint("TOPLEFT", header, "TOPLEFT", 4, -2)
-    itemHeader:SetPoint("TOPRIGHT", header, "TOPRIGHT", selectedCharacters and count == 1 and -450 or -530, -2)
+    itemHeader:SetPoint("TOPRIGHT", header, "TOPRIGHT",
+      (selectedCharacters and count == 1 and -430 or -500) - TIME_COLUMN_WIDTH, -2)
     return selectedCharacters and count == 1 and onlyKey or nil
   end
   filterButton:SetScript("OnClick", function()
@@ -1703,6 +1732,7 @@ local function buildTab(panel, ui)
     end
   end
 
+  local expandedAuctions = {}
   local function makeRow(index)
     local row = CreateFrame("Button", nil, content)
     row:SetHeight(ROW_HEIGHT)
@@ -1717,43 +1747,54 @@ local function buildTab(panel, ui)
     row.selection:SetColorTexture(1, 0.78, 0.16, 0.11)
     row.selection:Hide()
     row.quantity = ui.Text(row, "small", "sub")
-    row.quantity:SetPoint("LEFT", row, "LEFT", 0, 0)
+    row.quantity:SetPoint("LEFT", row, "LEFT", 16, 0)
     row.quantity:SetWidth(38)
     row.quantity:SetJustifyH("RIGHT")
     row.icon = row:CreateTexture(nil, "ARTWORK")
     row.icon:SetSize(16, 16)
-    row.icon:SetPoint("LEFT", row, "LEFT", 43, 0)
+    row.icon:SetPoint("LEFT", row, "LEFT", 59, 0)
     row.listing = ui.Text(row, "small", "text", "medium")
     row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
-    row.listing:SetPoint("RIGHT", row, "RIGHT", -530, 0)
+    row.listing:SetPoint("RIGHT", row, "RIGHT", -500 - TIME_COLUMN_WIDTH, 0)
     row.listing:SetJustifyH("LEFT")
     row.listing:SetWordWrap(false)
     row.character = ui.Text(row, "tiny", "sub")
-    row.character:SetPoint("RIGHT", row, "RIGHT", -450, 0)
-    row.character:SetWidth(74)
+    row.character:SetPoint("RIGHT", row, "RIGHT", -430 - TIME_COLUMN_WIDTH, 0)
+    row.character:SetWidth(66)
     row.character:SetJustifyH("RIGHT")
 
     row.price = ui.Text(row, "small", "teal")
-    row.price:SetPoint("RIGHT", row, "RIGHT", -370, 0)
+    row.price:SetPoint("RIGHT", row, "RIGHT", -350 - TIME_COLUMN_WIDTH, 0)
     row.price:SetWidth(76)
     row.price:SetJustifyH("RIGHT")
     row.current = ui.Text(row, "small", "text")
-    row.current:SetPoint("RIGHT", row, "RIGHT", -236, 0)
-    row.current:SetWidth(130)
+    row.current:SetPoint("RIGHT", row, "RIGHT", -236 - TIME_COLUMN_WIDTH, 0)
+    row.current:SetWidth(110)
     row.current:SetJustifyH("RIGHT")
     row.stock = ui.Text(row, "tiny", "sub")
-    row.stock:SetPoint("RIGHT", row, "RIGHT", -156, 0)
+    row.stock:SetPoint("RIGHT", row, "RIGHT", -156 - TIME_COLUMN_WIDTH, 0)
     row.stock:SetWidth(78)
     row.stock:SetJustifyH("RIGHT")
     row.stock:SetWordWrap(false)
     row.net = ui.Text(row, "small", "green")
-    row.net:SetPoint("RIGHT", row, "RIGHT", -78, 0)
+    row.net:SetPoint("RIGHT", row, "RIGHT", -78 - TIME_COLUMN_WIDTH, 0)
     row.net:SetWidth(76)
     row.net:SetJustifyH("RIGHT")
     row.incoming = ui.Text(row, "small", "green")
-    row.incoming:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+    row.incoming:SetPoint("RIGHT", row, "RIGHT", -TIME_COLUMN_WIDTH, 0)
     row.incoming:SetWidth(76)
     row.incoming:SetJustifyH("RIGHT")
+    row.remaining = ui.Text(row, "small", "sub")
+    row.remaining:SetPoint("RIGHT", 0, 0)
+    row.remaining:SetWidth(TIME_COLUMN_WIDTH - 4)
+    row.remaining:SetJustifyH("RIGHT")
+    local expand = ui.Button(row, "", 14, 16)
+    expand:SetPoint("LEFT", row, "LEFT", 0, 0)
+    expand:SetScript("OnClick", function()
+      expandedAuctions[row.groupKey] = not expandedAuctions[row.groupKey] or nil
+      refresh()
+    end)
+    row.expand = expand
     row:SetScript("OnEnter", function(self)
       if self.link or self.itemID then ui.ShowItemTip(self, self.link or self.itemID) end
     end)
@@ -1768,6 +1809,26 @@ local function buildTab(panel, ui)
     rows[index] = row
     return row
   end
+
+  local function setRowExpiry(row, auction, group, now)
+    row.expiresAt, row.estimatedExpiry = auctionExpiry(auction, group)
+    row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now))
+  end
+  local lastCountdown
+  leftPane:SetScript("OnUpdate", function(self, elapsed)
+    self.countdownElapsed = (self.countdownElapsed or 0) + elapsed
+    if self.countdownElapsed < 0.25 then return end
+    self.countdownElapsed = 0
+    local now = auctionClock()
+    if now == lastCountdown then return end
+    lastCountdown = now
+    for _, row in ipairs(rows) do
+      if row:IsShown() and row.expiresAt then
+        local text = remainingText(row.expiresAt, row.estimatedExpiry, now)
+        if row.remaining:GetText() ~= text then row.remaining:SetText(text) end
+      end
+    end
+  end)
 
   refresh = function()
     refreshBagItems()
@@ -1790,6 +1851,8 @@ local function buildTab(panel, ui)
       end
       for characterKey, snapshot in pairs(characters) do
         if faction and snapshot.faction == faction and (not selectedCharacters or selectedCharacters[characterKey]) then
+          local modernSnapshot = snapshot.modern
+          if modernSnapshot == nil then modernSnapshot = modernAH end
           for _, auction in ipairs(snapshot.auctions or {}) do
             local itemKey = auction.key or auction.itemID or auction.link or auction.name
             local key = tostring(itemKey) .. "::" .. characterKey
@@ -1798,7 +1861,8 @@ local function buildTab(panel, ui)
               group = { key = key, itemID = auction.itemID, link = auction.link, marketKey = auction.marketKey,
                 auctionItemKey = modernAH and knownAuctionItemKey(auction, knownKeys) or nil,
                 name = auction.name, quality = auction.quality, characterKey = characterKey,
-                characterName = snapshot.name or characterKey, auctions = {} }
+                characterName = snapshot.name or characterKey, auctions = {},
+                capturedAt = tonumber(snapshot.updated), modernSnapshot = modernSnapshot }
               groupsByKey[key] = group
               groups[#groups + 1] = group
             end
@@ -1810,6 +1874,9 @@ local function buildTab(panel, ui)
       for _, group in ipairs(groups) do
         table.sort(group.auctions, function(a, b)
           if a.sold ~= b.sold then return not a.sold end
+          local aExpiry = auctionExpiry(a, group) or math.huge
+          local bExpiry = auctionExpiry(b, group) or math.huge
+          if aExpiry ~= bExpiry then return aExpiry < bExpiry end
           return (a.timeLeft or 99) < (b.timeLeft or 99)
         end)
       end
@@ -1844,6 +1911,7 @@ local function buildTab(panel, ui)
     selectedMarketGroup = selectedGroup
     layoutBagGrid()
     local getItemCount = (C_Item and C_Item.GetItemCount) or _G.GetItemCount
+    local now = auctionClock()
     local onSale, incoming, totalNet, auctionsCount, soldAuctions = 0, 0, 0, 0, 0
     local rowIndex, y = 0, 0
     for _, group in ipairs(groups) do
@@ -1891,7 +1959,7 @@ local function buildTab(panel, ui)
       itemRow.character:SetShown(not onlyCharacter)
       itemRow.listing:ClearAllPoints()
       itemRow.listing:SetPoint("LEFT", itemRow.icon, "RIGHT", 5, 0)
-      itemRow.listing:SetPoint("RIGHT", itemRow, "RIGHT", onlyCharacter and -450 or -530, 0)
+      itemRow.listing:SetPoint("RIGHT", itemRow, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
       itemRow.listing:SetText(group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r")
       itemRow.quantity:SetText(groupQuantity > 0 and (tostring(groupQuantity) .. " x") or "")
       local stock = "—"
@@ -1932,7 +2000,37 @@ local function buildTab(panel, ui)
       setColor(itemRow.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
       setColor(itemRow.net, "text")
       setColor(itemRow.incoming, "text")
+      setRowExpiry(itemRow, group.auctions[1], group, now)
+      local showDetails = #group.auctions > 1 and expandedAuctions[group.key]
+      itemRow.expand:SetShown(#group.auctions > 1)
+      itemRow.expand.text:SetText(showDetails and "−" or "+")
       y = y + GROUP_HEIGHT
+
+      if showDetails then
+        for i, auction in ipairs(group.auctions) do
+          local row = nextRow()
+          row:SetHeight(ROW_HEIGHT)
+          row.itemID, row.link, row.groupKey = group.itemID, auction.link or group.link, group.key
+          row.selection:Hide()
+          row.expand:Hide()
+          row.icon:Hide()
+          row.character:Hide()
+          row.quantity:SetText(tostring(auction.count or 0) .. " x")
+          row.listing:ClearAllPoints()
+          row.listing:SetPoint("LEFT", row.icon, "RIGHT", 12, 0)
+          row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
+          row.listing:SetText(auction.sold and "Sold" or ("Auction " .. i))
+          setColor(row.listing, "sub")
+          row.price:SetText(not auction.sold and money(ui, auction.unitPrice) or "")
+          row.current:SetText("")
+          row.stock:SetText("")
+          local proceeds = money(ui, netProceeds(auction.price))
+          row.net:SetText(not auction.sold and proceeds or "")
+          row.incoming:SetText(auction.sold and proceeds or "")
+          setRowExpiry(row, auction, group, now)
+          y = y + ROW_HEIGHT
+        end
+      end
 
     end
 

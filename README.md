@@ -17,6 +17,8 @@ The tab uses `MidasAPI.RegisterModule` (module API v4) and `MidasAPI.UI` for its
 
 The auctions table's **Stock** column shows the current character's bag count followed by the personal bank count, for example `20 (Bank: 100)`. Other characters' rows show a dash.
 
+The last column, **Time left**, counts down from the saved auction snapshot even while the Auction House is closed. Grouped rows show the earliest recorded expiry. Click **+** to see each auction's time. A **≤** prefix marks a countdown based on the upper end of a time band, used when the client or an older snapshot only provides a band.
+
 The **Bags** panel below the table shows the current character's unbound items, including those in the equipped reagent bag on WoW Forever. Matching stacks share one icon. Select an icon or an auction row to open the item's offer book and selling form. This also lets you post an item directly from your bags when it has no active auctions.
 
 Right-click a bag icon to add or remove a favorite. Favorites are saved across sessions and appear in a separate section above the other bag items whenever they are in your bags.
