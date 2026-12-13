@@ -28,6 +28,9 @@ local OWNED_REFRESH_INTERVAL = 10
 local SELECTED_REFRESH_INTERVAL = 5
 local MARKET_REFRESH_INTERVAL = 15
 local MARKET_STALE_AFTER = 20
+local GOLD_ICON = "Interface\\MoneyFrame\\UI-GoldIcon"
+local SILVER_ICON = "Interface\\MoneyFrame\\UI-SilverIcon"
+local COPPER_ICON = "Interface\\MoneyFrame\\UI-CopperIcon"
 
 local function searchConflictsWithMidasScan()
   local api = _G.MidasAPI
@@ -125,6 +128,8 @@ local ownedUpdateEvent = modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED
 safeRegister(ownedUpdateEvent)
 safeRegister("GET_ITEM_INFO_RECEIVED")
 safeRegister("BAG_UPDATE_DELAYED")
+safeRegister("BANKFRAME_OPENED")
+safeRegister("PLAYERBANKSLOTS_CHANGED")
 if modernAH then
   safeRegister("ITEM_SEARCH_RESULTS_UPDATED")
   safeRegister("ITEM_SEARCH_RESULTS_ADDED")
@@ -170,8 +175,8 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     ownedQueryPending = true
   elseif event == "GET_ITEM_INFO_RECEIVED" then
     if refreshTab then refreshTab() end
-  elseif event == "BAG_UPDATE_DELAYED" then
-    if auctionHouseOpen and refreshTab then refreshTab() end
+  elseif event == "BAG_UPDATE_DELAYED" or event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then
+    if refreshTab then refreshTab() end
   elseif handleMarketEvent then
     handleMarketEvent(event, ...)
   end
@@ -641,6 +646,17 @@ local function buildTab(panel, ui)
 
   local metricLabels, metricValues = {}, {}
   local metricNames = { "On Sale", "Auctions", "Incoming", "Sold" }
+  local function headerMoney(copper)
+    local gold = math.floor(copper / 10000)
+    local silver = math.floor(copper / 100) % 100
+    local coins = {}
+    if gold > 0 then coins[#coins + 1] = string.format("%d |T%s:12:12|t", gold, GOLD_ICON) end
+    if silver > 0 or gold > 0 then
+      coins[#coins + 1] = string.format("%d |T%s:12:12|t", silver, SILVER_ICON)
+    end
+    coins[#coins + 1] = string.format("%d |T%s:12:12|t", copper % 100, COPPER_ICON)
+    return table.concat(coins, "  ")
+  end
   for i, name in ipairs(metricNames) do
     metricLabels[i] = ui.Text(panel, "tiny", "muted", "semi")
     metricLabels[i]:SetText(name)
@@ -694,6 +710,7 @@ local function buildTab(panel, ui)
   local headers = {
     { "Your low", -370, "RIGHT" },
     { "Current / undercut", -236, "RIGHT" },
+    { "Stock", -156, "RIGHT" },
     { "On Sale", -78, "RIGHT" },
     { "Incoming", 0, "RIGHT" },
   }
@@ -867,9 +884,9 @@ local function buildTab(panel, ui)
   local quantityLabel = ui.Text(quantityBox, "tiny", "muted", "semi")
   quantityLabel:SetText("Quantity")
   quantityLabel:SetPoint("TOPLEFT", quantityField, "TOPLEFT", 0, 12)
-  coinIcon("Interface\\MoneyFrame\\UI-GoldIcon", goldField)
-  coinIcon("Interface\\MoneyFrame\\UI-SilverIcon", silverField)
-  coinIcon("Interface\\MoneyFrame\\UI-CopperIcon", copperField)
+  coinIcon(GOLD_ICON, goldField)
+  coinIcon(SILVER_ICON, silverField)
+  coinIcon(COPPER_ICON, copperField)
   goldInput:SetNumeric(true)
   goldInput:SetJustifyH("RIGHT")
   silverInput:SetNumeric(true)
@@ -1487,6 +1504,11 @@ local function buildTab(panel, ui)
     row.current:SetPoint("RIGHT", row, "RIGHT", -236, 0)
     row.current:SetWidth(130)
     row.current:SetJustifyH("RIGHT")
+    row.stock = ui.Text(row, "tiny", "sub")
+    row.stock:SetPoint("RIGHT", row, "RIGHT", -156, 0)
+    row.stock:SetWidth(78)
+    row.stock:SetJustifyH("RIGHT")
+    row.stock:SetWordWrap(false)
     row.net = ui.Text(row, "small", "green")
     row.net:SetPoint("RIGHT", row, "RIGHT", -78, 0)
     row.net:SetWidth(76)
@@ -1577,6 +1599,8 @@ local function buildTab(panel, ui)
       selectedKey = selectedGroup and selectedGroup.key or nil
     end
     selectedMarketGroup = selectedGroup
+    local characterKey = currentCharacter()
+    local getItemCount = (C_Item and C_Item.GetItemCount) or _G.GetItemCount
     local onSale, incoming, totalNet, auctionsCount, soldAuctions = 0, 0, 0, 0, 0
     local rowIndex, y = 0, 0
     for _, group in ipairs(groups) do
@@ -1627,6 +1651,16 @@ local function buildTab(panel, ui)
       itemRow.listing:SetPoint("RIGHT", itemRow, "RIGHT", onlyCharacter and -450 or -530, 0)
       itemRow.listing:SetText(group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r")
       itemRow.quantity:SetText(groupQuantity > 0 and (tostring(groupQuantity) .. " x") or "")
+      local stock = "—"
+      local item = group.link or group.itemID
+      if group.characterKey == characterKey and item and getItemCount then
+        local bags = getItemCount(item)
+        local total = getItemCount(item, true)
+        if bags and total then
+          stock = string.format("%d (Bank: %d)", bags, math.max(0, total - bags))
+        end
+      end
+      itemRow.stock:SetText(stock)
       local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
         or (GetItemIcon and GetItemIcon(group.itemID)))
       if icon then itemRow.icon:SetTexture(icon); itemRow.icon:Show() else itemRow.icon:SetTexture(nil); itemRow.icon:Hide() end
@@ -1667,9 +1701,9 @@ local function buildTab(panel, ui)
     footer.incoming:SetText(incoming > 0 and money(ui, incoming) or "")
     setColor(footer.net, "text")
     setColor(footer.incoming, "text")
-    metricValues[1]:SetText(ui.Money(onSale, true))
+    metricValues[1]:SetText(headerMoney(onSale))
     metricValues[2]:SetText(tostring(auctionsCount))
-    metricValues[3]:SetText(ui.Money(incoming, true))
+    metricValues[3]:SetText(headerMoney(incoming))
     metricValues[4]:SetText(tostring(soldAuctions))
     for i = 1, #metricValues do setColor(metricValues[i], "text") end
     content:SetHeight(math.max(1, y + footer:GetHeight()))
