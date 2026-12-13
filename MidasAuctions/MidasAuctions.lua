@@ -436,16 +436,16 @@ handleMarketEvent = function(event, resultKey)
   local request = marketRequest
   if not request or not auctionHouseOpen then return end
   local listings = {}
-  local function add(price, quantity, ownQuantity, auctionID, countUnknown)
+  local function add(price, quantity, ownQuantity, auctionID)
     if not price or price <= 0 or not quantity or quantity <= 0 then return end
     ownQuantity = math.min(quantity, ownQuantity or 0)
     if ownQuantity > 0 and ownQuantity < quantity then
       -- A mixed result has no separate queue position for either portion.
-      add(price, ownQuantity, ownQuantity, nil, true)
-      add(price, quantity - ownQuantity, 0, nil, true)
+      add(price, ownQuantity, ownQuantity)
+      add(price, quantity - ownQuantity, 0)
       return
     end
-    listings[#listings + 1] = { price = price, qty = quantity, own = ownQuantity > 0, countUnknown = countUnknown,
+    listings[#listings + 1] = { price = price, qty = quantity, own = ownQuantity > 0,
       auctionID = auctionID and auctionID > 0 and auctionID or 0, index = #listings + 1 }
   end
 
@@ -526,13 +526,11 @@ handleMarketEvent = function(event, resultKey)
     if priceCount <= 20 then
       local ageUnknown = listing.auctionID == 0
       if not row or row.own or listing.own or row.ageUnknown ~= ageUnknown then
-        row = { price = price, priceIndex = priceCount, qty = 0, auctions = 0, own = listing.own,
+        row = { price = price, priceIndex = priceCount, qty = 0, own = listing.own,
           ageUnknown = ageUnknown, previous = cumulative }
         rows[#rows + 1] = row
       end
       row.qty = row.qty + listing.qty
-      row.auctions = row.auctions + 1
-      row.countUnknown = row.countUnknown or listing.countUnknown
       cumulative = cumulative + listing.qty
       row.cum = cumulative
     end
@@ -766,15 +764,16 @@ local function buildTab(panel, ui)
 
   local metricLabels, metricValues = {}, {}
   local metricNames = { "On Sale", "Auctions", "Incoming", "Sold" }
-  local function moneyWithCoins(copper)
+  local function moneyWithCoins(copper, padChange)
     local gold = math.floor(copper / 10000)
     local silver = math.floor(copper / 100) % 100
+    local changeFormat = padChange and "%02d |T%s:12:12|t" or "%d |T%s:12:12|t"
     local coins = {}
     if gold > 0 then coins[#coins + 1] = string.format("%d |T%s:12:12|t", gold, GOLD_ICON) end
-    if silver > 0 or gold > 0 then
-      coins[#coins + 1] = string.format("%d |T%s:12:12|t", silver, SILVER_ICON)
+    if padChange or silver > 0 or gold > 0 then
+      coins[#coins + 1] = string.format(changeFormat, silver, SILVER_ICON)
     end
-    coins[#coins + 1] = string.format("%d |T%s:12:12|t", copper % 100, COPPER_ICON)
+    coins[#coins + 1] = string.format(changeFormat, copper % 100, COPPER_ICON)
     return table.concat(coins, "  ")
   end
   for i, name in ipairs(metricNames) do
@@ -1051,6 +1050,7 @@ local function buildTab(panel, ui)
   local duration = 2
   local updateSaleEstimates
   local depthRows = {}
+  local awaitingInitialPrice = false
   local function readPriceCopper()
     local gold = tonumber(goldInput:GetText()) or 0
     local silver = tonumber(silverInput:GetText()) or 0
@@ -1095,7 +1095,10 @@ local function buildTab(panel, ui)
     highlightPriceRow()
   end
   local function onPriceChanged(_, userInput)
-    if userInput then highlightPriceRow() end
+    if userInput then
+      awaitingInitialPrice = false
+      highlightPriceRow()
+    end
     if updateSaleEstimates then updateSaleEstimates() end
   end
   goldInput:SetScript("OnTextChanged", onPriceChanged)
@@ -1406,20 +1409,23 @@ local function buildTab(panel, ui)
   bookHeader:SetPoint("TOPLEFT", priceChart, "BOTTOMLEFT", 2, -30)
   bookHeader:SetPoint("TOPRIGHT", priceChart, "BOTTOMRIGHT", -16, -30)
   bookHeader:SetHeight(18)
-  local function headerText(text, width, point, relativePoint, x)
-    local label = ui.Text(bookHeader, "tiny", "muted", "semi")
+  local priceRightInset = 4
+  local function headerText(text, description)
+    local column = CreateFrame("Frame", nil, bookHeader)
+    local label = ui.Text(column, "tiny", "muted", "semi")
     label:SetText(text)
-    label:SetWidth(width)
-    label:SetJustifyH("RIGHT")
-    label:SetPoint(point, bookHeader, relativePoint, x, 0)
-    return label
+    column:SetSize(label:GetStringWidth(), 18)
+    label:SetAllPoints()
+    column:EnableMouse(true)
+    ui.HelpTip(column, text, { description })
+    return column
   end
-  local bookPriceHeader = ui.Text(bookHeader, "tiny", "muted", "semi")
-  bookPriceHeader:SetText("PRICE")
-  bookPriceHeader:SetPoint("LEFT", bookHeader, "LEFT", 4, 0)
-  headerText("AUCTIONS", 48, "RIGHT", "RIGHT", -112)
-  headerText("UNITS", 42, "RIGHT", "RIGHT", -65)
-  headerText("SUPPLY", 58, "RIGHT", "RIGHT", -4)
+  local supplyHeader = headerText("SUPPLY",
+    "Total items in this row and all rows above it, including earlier rows at the same price and your own listings.")
+  supplyHeader:SetPoint("LEFT", bookHeader, "LEFT", 4, 0)
+  local unitsHeader = headerText("UNITS", "Number of individual items offered in this row.")
+  local priceHeader = ui.Text(bookHeader, "tiny", "muted", "semi")
+  priceHeader:SetText("UNIT PRICE")
   local bookDivider = bookHost:CreateTexture(nil, "BORDER")
   bookDivider:SetPoint("TOPLEFT", bookHeader, "BOTTOMLEFT", 0, -1)
   bookDivider:SetPoint("TOPRIGHT", bookHeader, "BOTTOMRIGHT", 0, -1)
@@ -1434,6 +1440,7 @@ local function buildTab(panel, ui)
     row:SetHeight(24)
     row:RegisterForClicks("LeftButtonUp")
     row:SetScript("OnClick", function(self)
+      awaitingInitialPrice = false
       setPriceCopper(self.unitPrice)
     end)
     local highlight = row:CreateTexture(nil, "HIGHLIGHT")
@@ -1441,7 +1448,7 @@ local function buildTab(panel, ui)
     highlight:SetColorTexture(1, 1, 1, 0.08)
     row.selection = row:CreateTexture(nil, "BACKGROUND", nil, 1)
     row.selection:SetAllPoints()
-    row.selection:SetColorTexture(1, 0.78, 0.16, 0.28)
+    row.selection:SetColorTexture(1, 0.78, 0.16, 0.10)
     row.selection:Hide()
     row.stripe = row:CreateTexture(nil, "BACKGROUND", nil, -1)
     row.stripe:SetAllPoints()
@@ -1464,21 +1471,16 @@ local function buildTab(panel, ui)
     row.rule:SetHeight(1)
     row.rule:SetColorTexture(1, 1, 1, 0.045)
     row.price = ui.Text(row, "small", "teal")
-    row.price:SetPoint("LEFT", row, "LEFT", 5, 0)
-    row.price:SetPoint("RIGHT", row, "RIGHT", -164, 0)
+    row.price:SetPoint("RIGHT", row, "RIGHT", -priceRightInset, 0)
     row.price:SetJustifyH("LEFT")
     row.price:SetWordWrap(false)
-    row.auctions = ui.Text(row, "tiny", "sub")
-    row.auctions:SetPoint("RIGHT", row, "RIGHT", -112, 0)
-    row.auctions:SetWidth(48)
-    row.auctions:SetJustifyH("RIGHT")
+    row.status = ui.Text(row, "tiny", "text")
+    row.status:SetJustifyH("LEFT")
+    row.status:SetWordWrap(false)
     row.units = ui.Text(row, "small", "sub")
-    row.units:SetPoint("RIGHT", row, "RIGHT", -65, 0)
-    row.units:SetWidth(42)
-    row.units:SetJustifyH("RIGHT")
+    row.units:SetJustifyH("LEFT")
+    row.status:SetPoint("LEFT", row.units, "RIGHT", 6, 0)
     row.cumulative = ui.Text(row, "small", "text")
-    row.cumulative:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-    row.cumulative:SetWidth(58)
     row.cumulative:SetJustifyH("RIGHT")
     depthRows[index] = row
     return row
@@ -1489,11 +1491,8 @@ local function buildTab(panel, ui)
   local selectedMarketGroup
   local function selectItem(group)
     local changed = not selectedMarketGroup or selectedMarketGroup.key ~= group.key
-    local differentItem = groupPriceKey(selectedMarketGroup) ~= groupPriceKey(group)
-      and not matchesSelection(group, selectedMarketGroup)
     selectedMarketGroup = group
     refresh()
-    if differentItem then setPriceCopper(nil) end
     if changed and selectedMarketGroup then
       local searchKey = groupMarketKey(selectedMarketGroup)
       if searchKey then lastMarketQuery[searchKey] = nil end
@@ -1705,12 +1704,15 @@ local function buildTab(panel, ui)
   local function refreshOfferbook(group)
     local oldKey = groupPriceKey(activeGroup)
     local nextKey = groupPriceKey(group)
+    local differentItem = nextKey ~= oldKey and not (group and matchesSelection(group, activeGroup))
     if nextKey ~= oldKey then
       quantityInput:ClearFocus()
-      activeGroup = group
       depthScroll:SetVerticalScroll(0)
-    else
-      activeGroup = group
+    end
+    activeGroup = group
+    if differentItem then
+      awaitingInitialPrice = group ~= nil
+      setPriceCopper(nil)
     end
     if nextKey ~= oldKey then postStatus:SetText("") end
     refreshScanPrices(group)
@@ -1733,6 +1735,10 @@ local function buildTab(panel, ui)
     local key = groupMarketKey(group)
     local quote = marketQuotes[key]
     local status = quoteStatus(quote)
+    if awaitingInitialPrice and quote and quote.low then
+      awaitingInitialPrice = false
+      setPriceCopper(quote.low)
+    end
     local bagStock = group.qty
     if not bagStock then
       local _, stock = findBagStock(group)
@@ -1788,9 +1794,21 @@ local function buildTab(panel, ui)
     bookSummary:SetText(tostring(quote.priceCount) .. " price levels · " .. tostring(quote.units)
       .. " units · " .. status .. " · " .. math.floor(GetTime() - quote.checked) .. "s ago")
 
-    local scale = math.max(0, bookHost:GetWidth() - 22) / quote.units
+    local priceWidth, supplyWidth = 0, 0
     for i, entry in ipairs(displayRows) do
       local row = depthRows[i] or makeDepthRow(i)
+      row.price:SetText(moneyWithCoins(entry.price, true))
+      row.cumulative:SetText(tostring(entry.cum))
+      priceWidth = math.max(priceWidth, math.ceil(row.price:GetStringWidth()))
+      supplyWidth = math.max(supplyWidth, math.ceil(row.cumulative:GetStringWidth()))
+    end
+    local priceLeftInset = priceRightInset + priceWidth
+    local barStart = 4 + supplyWidth + 8
+    priceHeader:SetPoint("LEFT", bookHeader, "RIGHT", -priceLeftInset, 0)
+    unitsHeader:SetPoint("LEFT", bookHeader, "LEFT", math.max(barStart + 4, 12 + supplyHeader:GetWidth()), 0)
+    local scale = math.max(0, depthContent:GetWidth() - barStart - priceLeftInset - 8) / quote.units
+    for i, entry in ipairs(displayRows) do
+      local row = depthRows[i]
       row.unitPrice = entry.price
       row.stripe:SetShown(entry.priceIndex % 2 == 0)
       row:ClearAllPoints()
@@ -1805,15 +1823,15 @@ local function buildTab(panel, ui)
         bar:SetWidth(math.max(0.01, barWidth))
         bar:SetShown(barWidth > 0)
       end
-      placeBar(row.previousBar, 0, previousWidth)
-      placeBar(row.otherBar, previousWidth, entry.own and 0 or quantityWidth)
-      placeBar(row.ownBar, previousWidth, entry.own and quantityWidth or 0)
-      local age = entry.ageUnknown and " · Age unknown" or ""
-      local owner = entry.own and " · Yours" or ""
-      row.price:SetText(money(ui, entry.price) .. owner .. age)
-      row.auctions:SetText(entry.countUnknown and "—" or tostring(entry.auctions))
+      placeBar(row.previousBar, barStart, previousWidth)
+      placeBar(row.otherBar, barStart + previousWidth, entry.own and 0 or quantityWidth)
+      placeBar(row.ownBar, barStart + previousWidth, entry.own and quantityWidth or 0)
+      row.status:SetText(entry.ageUnknown and "Age unknown" or "")
+      row.price:SetWidth(priceWidth)
+      row.status:SetPoint("RIGHT", row, "RIGHT", -priceLeftInset - 8, 0)
+      row.cumulative:SetPoint("RIGHT", row, "LEFT", barStart - 8, 0)
+      row.units:SetPoint("LEFT", row, "LEFT", barStart + 4, 0)
       row.units:SetText(tostring(entry.qty))
-      row.cumulative:SetText(tostring(entry.cum))
       if entry.own then
         setColor(row.units, "green")
       else
