@@ -742,17 +742,28 @@ local function buildTab(panel, ui)
   local bagPanel = ui.Surface(leftPane, "bg1", "border")
   bagPanel:SetPoint("BOTTOMLEFT", leftPane, "BOTTOMLEFT", 4, 0)
   bagPanel:SetPoint("BOTTOMRIGHT", leftPane, "BOTTOMRIGHT", 0, 0)
-  bagPanel:SetHeight(108)
-  local bagTitle = ui.Text(bagPanel, "small", "text", "semi")
-  bagTitle:SetPoint("TOPLEFT", 7, -5)
-  bagTitle:SetText("Bags")
-  local bagViewport = CreateFrame("Frame", nil, bagPanel)
-  bagViewport:SetPoint("TOPLEFT", 6, -23)
-  bagViewport:SetPoint("BOTTOMRIGHT", bagPanel, "BOTTOMRIGHT", -4, 5)
-  local _, bagContent = ui.Scrollbar(bagViewport)
-  local bagEmpty = ui.Text(bagViewport, "small", "muted")
-  bagEmpty:SetPoint("CENTER")
-  bagEmpty:SetText("Your bags are empty")
+  bagPanel:SetHeight(164)
+  local function makeBagGrid(label, emptyText, offset, height)
+    local title = ui.Text(bagPanel, "small", "text", "semi")
+    title:SetPoint("TOPLEFT", 7, -offset)
+    title:SetText(label)
+    local viewport = CreateFrame("Frame", nil, bagPanel)
+    viewport:SetPoint("TOPLEFT", 6, -offset - 16)
+    viewport:SetPoint("TOPRIGHT", -4, -offset - 16)
+    viewport:SetHeight(height)
+    local _, gridContent = ui.Scrollbar(viewport)
+    local empty = ui.Text(viewport, "small", "muted")
+    empty:SetPoint("CENTER")
+    empty:SetText(emptyText)
+    return { viewport = viewport, content = gridContent, empty = empty, buttons = {} }
+  end
+  local favoritesGrid = makeBagGrid("Favorites", "Right-click a bag item to favorite it", 5, 38)
+  local bagGrid = makeBagGrid("Bags", "No other unbound items in your bags", 65, 76)
+  local bagDivider = bagPanel:CreateTexture(nil, "BORDER")
+  bagDivider:SetPoint("TOPLEFT", 6, -61)
+  bagDivider:SetPoint("TOPRIGHT", -6, -61)
+  bagDivider:SetHeight(1)
+  bagDivider:SetColorTexture(1, 1, 1, 0.14)
 
   local scroll, content = ui.Scrollbar(leftPane)
   scroll:ClearAllPoints()
@@ -1015,8 +1026,8 @@ local function buildTab(panel, ui)
       return C_Container.GetContainerItemInfo(bag, slot)
     end
     if GetContainerItemInfo then
-      local texture, count = GetContainerItemInfo(bag, slot)
-      return count and { stackCount = count } or nil
+      local _, count, _, _, _, _, _, _, _, _, isBound = GetContainerItemInfo(bag, slot)
+      return count and { stackCount = count, isBound = isBound } or nil
     end
   end
   local function bagSlots(bag)
@@ -1031,32 +1042,43 @@ local function buildTab(panel, ui)
     return C_Container and C_Container.GetContainerItemLink and C_Container.GetContainerItemLink(bag, slot)
       or (GetContainerItemLink and GetContainerItemLink(bag, slot))
   end
+  local carriedBags = {}
+  local lastBag = tonumber(NUM_BAG_SLOTS) or 4
+  for bag = 0, lastBag do carriedBags[#carriedBags + 1] = bag end
+  local bagIndex = Enum and Enum.BagIndex
+  local reagentBag = bagIndex and bagIndex.ReagentBag
+  -- The reagent slot on Forever is the first bank bag index on legacy clients.
+  if reagentBag and reagentBag > lastBag and bagIndex.CharacterBankTab_1
+    and reagentBag < bagIndex.CharacterBankTab_1 then
+    carriedBags[#carriedBags + 1] = reagentBag
+  end
   local function findBagStock(group)
     if not (group and group.itemID and ItemLocation and ItemLocation.CreateFromBagAndSlot) then return nil end
     local targetPayload = itemLinkPayload(group.link)
     local fallback, fallbackMatches, totalCount = nil, 0, 0
     local exactLocation, exactCount
-    local bagCount = tonumber(NUM_BAG_SLOTS) or 4
-    for bag = 0, bagCount do
+    for _, bag in ipairs(carriedBags) do
       for slot = 1, bagSlots(bag) do
         local itemID = bagItemID(bag, slot)
         if tonumber(itemID) == tonumber(group.itemID) then
-          local location = ItemLocation:CreateFromBagAndSlot(bag, slot)
-          local link = bagItemLink(bag, slot)
           local info = bagContainerInfo(bag, slot)
-          local quantity = info and tonumber(info.stackCount) or 1
-          fallback, fallbackMatches = fallback or location, fallbackMatches + 1
-          if targetPayload and itemLinkPayload(link) == targetPayload then
-            exactLocation, exactCount = exactLocation or location, (exactCount or 0) + quantity
-          elseif not targetPayload then
-            totalCount = totalCount + quantity
+          if info and not (group.qty and info.isBound) then
+            local location = ItemLocation:CreateFromBagAndSlot(bag, slot)
+            local link = bagItemLink(bag, slot)
+            local quantity = tonumber(info.stackCount) or 1
+            fallback, fallbackMatches = fallback or location, fallbackMatches + 1
+            if targetPayload and itemLinkPayload(link) == targetPayload then
+              exactLocation, exactCount = exactLocation or location, (exactCount or 0) + quantity
+            elseif not targetPayload then
+              totalCount = totalCount + quantity
+            end
           end
         end
       end
     end
     if targetPayload and exactLocation then return exactLocation, exactCount end
     if not targetPayload then return fallback, totalCount end
-    if fallbackMatches == 1 then
+    if fallbackMatches == 1 and not group.qty then
       local info = bagContainerInfo(fallback:GetBagAndSlot())
       return fallback, info and tonumber(info.stackCount) or 1
     end
@@ -1067,10 +1089,11 @@ local function buildTab(panel, ui)
     displayedBagRevision = bagRevision
     bagItems, bagItemsByKey = {}, {}
     local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
-    for bag = 0, tonumber(NUM_BAG_SLOTS) or 4 do
+    for _, bag in ipairs(carriedBags) do
       for slot = 1, bagSlots(bag) do
         local itemID = bagItemID(bag, slot)
-        if itemID then
+        local info = itemID and bagContainerInfo(bag, slot)
+        if info and not info.isBound then
           local link = bagItemLink(bag, slot)
           local key = "bag:" .. tostring(itemLinkPayload(link) or itemID)
           local item = bagItemsByKey[key]
@@ -1089,8 +1112,7 @@ local function buildTab(panel, ui)
             bagItems[#bagItems + 1] = item
             bagItemsByKey[key] = item
           end
-          local info = bagContainerInfo(bag, slot)
-          item.qty = item.qty + (info and tonumber(info.stackCount) or 1)
+          item.qty = item.qty + (tonumber(info.stackCount) or 1)
         end
       end
     end
@@ -1317,17 +1339,40 @@ local function buildTab(panel, ui)
       if updateMarket then updateMarket() end
     end
   end
-  local bagButtons = {}
+  local bagMenu = ui.Surface(panel, "bg1", "border")
+  bagMenu:SetSize(158, 32)
+  bagMenu:SetFrameStrata("DIALOG")
+  bagMenu:SetClampedToScreen(true)
+  bagMenu:Hide()
+  local favoriteButton = ui.Button(bagMenu, "Add to favorites", 150, 24)
+  favoriteButton:SetPoint("CENTER")
+  local menuItemKey
+  local function bagFavorites()
+    local favorites = MidasAuctionsDB and MidasAuctionsDB.bagFavorites
+    return type(favorites) == "table" and favorites or nil
+  end
+  local function openBagMenu(button)
+    ui.HideTip()
+    menuItemKey = button.item.key
+    local favorites = bagFavorites()
+    favoriteButton.text:SetText(favorites and favorites[menuItemKey] and "Remove from favorites" or "Add to favorites")
+    bagMenu:ClearAllPoints()
+    bagMenu:SetPoint("BOTTOMLEFT", button, "TOPLEFT", 0, 3)
+    bagMenu:Show()
+  end
+  pcall(bagMenu.RegisterEvent, bagMenu, "GLOBAL_MOUSE_DOWN")
+  bagMenu:SetScript("OnEvent", function(self)
+    if self:IsShown() and not self:IsMouseOver() then self:Hide() end
+  end)
+  panel:HookScript("OnHide", function() bagMenu:Hide() end)
+
   local gridRevision, gridColumns, gridSelection
-  local function layoutBagGrid()
+  local function drawBagGrid(grid, items, columns)
     local size, step = 32, 38
-    local columns = math.max(1, math.floor((bagViewport:GetWidth() - 14 + step - size) / step))
-    if gridRevision == displayedBagRevision and gridColumns == columns and gridSelection == selectedKey then return end
-    gridRevision, gridColumns, gridSelection = displayedBagRevision, columns, selectedKey
-    for i, item in ipairs(bagItems) do
-      local button = bagButtons[i]
+    for i, item in ipairs(items) do
+      local button = grid.buttons[i]
       if not button then
-        button = CreateFrame("Button", nil, bagContent)
+        button = CreateFrame("Button", nil, grid.content)
         button:SetSize(size, size)
         button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
         button.selection = button:CreateTexture(nil, "BACKGROUND")
@@ -1342,8 +1387,15 @@ local function buildTab(panel, ui)
           ui.ShowItemTip(self, self.item.link or self.item.itemID)
         end)
         button:SetScript("OnLeave", function() ui.HideTip() end)
-        button:SetScript("OnClick", function(self) selectItem(self.item.key) end)
-        bagButtons[i] = button
+        button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        button:SetScript("OnClick", function(self, mouseButton)
+          if mouseButton == "RightButton" then
+            openBagMenu(self)
+          else
+            selectItem(self.item.key)
+          end
+        end)
+        grid.buttons[i] = button
       end
       button.item = item
       local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(item.itemID))
@@ -1353,15 +1405,42 @@ local function buildTab(panel, ui)
       button.count:SetText(item.qty > 1 and tostring(item.qty) or "")
       button:ClearAllPoints()
       local index = i - 1
-      button:SetPoint("TOPLEFT", bagContent, "TOPLEFT", (index % columns) * step,
+      button:SetPoint("TOPLEFT", grid.content, "TOPLEFT", (index % columns) * step,
         -math.floor(index / columns) * step)
       button:Show()
     end
-    for i = #bagItems + 1, #bagButtons do bagButtons[i]:Hide() end
-    bagEmpty:SetShown(#bagItems == 0)
-    bagContent:SetHeight(math.max(1, math.ceil(#bagItems / columns) * step))
+    for i = #items + 1, #grid.buttons do grid.buttons[i]:Hide() end
+    grid.empty:SetShown(#items == 0)
+    grid.content:SetHeight(math.max(1, math.ceil(#items / columns) * step))
   end
-  bagViewport:HookScript("OnSizeChanged", layoutBagGrid)
+  local function layoutBagGrid()
+    local columns = math.max(1, math.floor((bagGrid.viewport:GetWidth() - 8) / 38))
+    if gridRevision == displayedBagRevision and gridColumns == columns and gridSelection == selectedKey then return end
+    bagMenu:Hide()
+    gridRevision, gridColumns, gridSelection = displayedBagRevision, columns, selectedKey
+    local favorites = bagFavorites()
+    local starred, remaining = {}, {}
+    for _, item in ipairs(bagItems) do
+      local items = favorites and favorites[item.key] and starred or remaining
+      items[#items + 1] = item
+    end
+    drawBagGrid(favoritesGrid, starred, columns)
+    drawBagGrid(bagGrid, remaining, columns)
+  end
+  favoriteButton:SetScript("OnClick", function()
+    if not menuItemKey or not bagItemsByKey[menuItemKey] then bagMenu:Hide(); return end
+    if not MidasAuctionsDB then MidasAuctionsDB = {} end
+    local favorites = bagFavorites() or {}
+    MidasAuctionsDB.bagFavorites = favorites
+    if favorites[menuItemKey] then
+      favorites[menuItemKey] = nil
+    else
+      favorites[menuItemKey] = true
+    end
+    gridRevision = nil
+    layoutBagGrid()
+  end)
+  bagGrid.viewport:HookScript("OnSizeChanged", layoutBagGrid)
   local nextStatusRefresh = 0
   local selectedCharacters
   local filterButton = ui.Button(leftPane, "Characters: All", 140, 24)
