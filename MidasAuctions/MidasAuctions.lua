@@ -759,6 +759,7 @@ local function makeItemLinks(parent, ui)
 end
 
 local function buildTab(panel, ui)
+  local refresh
   local refreshButton = ui.Button(panel, "Refresh", 88, 24)
   refreshButton:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, -1)
 
@@ -826,32 +827,6 @@ local function buildTab(panel, ui)
   leftPane:HookScript("OnSizeChanged", function(self)
     header:SetWidth(math.max(1, self:GetWidth() - 14))
   end)
-  local headers = {
-    { "Your low", -350 - TIME_COLUMN_WIDTH },
-    { "Current / undercut", -236 - TIME_COLUMN_WIDTH },
-    { "Stock", -156 - TIME_COLUMN_WIDTH },
-    { "On Sale", -78 - TIME_COLUMN_WIDTH },
-    { "Incoming", -TIME_COLUMN_WIDTH },
-    { "Time left", 0 },
-  }
-  local itemHeader = ui.Text(header, "tiny", "muted", "semi")
-  itemHeader:SetText("Qty / Item")
-  itemHeader:SetPoint("TOPLEFT", header, "TOPLEFT", 4, -2)
-  itemHeader:SetPoint("TOPRIGHT", header, "TOPRIGHT", -500 - TIME_COLUMN_WIDTH, -2)
-  itemHeader:SetJustifyH("LEFT")
-  local characterHeader = ui.Text(header, "tiny", "muted", "semi")
-  characterHeader:SetText("CHARACTER")
-  characterHeader:SetPoint("RIGHT", header, "RIGHT", -430 - TIME_COLUMN_WIDTH, -2)
-  characterHeader:SetWidth(66)
-  characterHeader:SetJustifyH("RIGHT")
-  for _, h in ipairs(headers) do
-    local label = ui.Text(header, "tiny", "muted", "semi")
-    label:SetText(h[1])
-    label:SetWidth(label:GetStringWidth())
-    label:SetJustifyH("RIGHT")
-    label:SetPoint("TOPRIGHT", header, "TOPRIGHT", h[2], -2)
-  end
-
   local bagPanel = ui.Surface(leftPane, "bg1", "border")
   bagPanel:SetPoint("BOTTOMLEFT", leftPane, "BOTTOMLEFT", 4, 0)
   bagPanel:SetPoint("BOTTOMRIGHT", leftPane, "BOTTOMRIGHT", 0, 0)
@@ -882,24 +857,41 @@ local function buildTab(panel, ui)
   scroll:ClearAllPoints()
   scroll:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -3)
   scroll:SetPoint("BOTTOMRIGHT", bagPanel, "TOPRIGHT", 0, 6)
-  local footer = CreateFrame("Frame", nil, content)
-  footer:SetHeight(26)
-  footer.rule = footer:CreateTexture(nil, "BORDER")
-  footer.rule:SetPoint("TOPLEFT", footer, "TOPLEFT", 0, -1)
-  footer.rule:SetPoint("TOPRIGHT", footer, "TOPRIGHT", 0, -1)
-  footer.rule:SetHeight(1)
-  footer.rule:SetColorTexture(1, 1, 1, 0.14)
-  footer.label = ui.Text(footer, "small", "muted", "semi")
-  footer.label:SetPoint("LEFT", footer, "LEFT", 0, -1)
-  footer.label:SetText("Total")
-  footer.net = ui.Text(footer, "small", "text", "semi")
-  footer.net:SetPoint("RIGHT", footer, "RIGHT", -78 - TIME_COLUMN_WIDTH, -1)
-  footer.net:SetWidth(76)
-  footer.net:SetJustifyH("RIGHT")
-  footer.incoming = ui.Text(footer, "small", "text", "semi")
-  footer.incoming:SetPoint("RIGHT", footer, "RIGHT", -TIME_COLUMN_WIDTH, -1)
-  footer.incoming:SetWidth(76)
-  footer.incoming:SetJustifyH("RIGHT")
+  local sortColumn, sortDescending = "item", false
+  local sortHeaders = {}
+  local function makeSortHeader(key, title, offset, width, descendingFirst, left)
+    local button = CreateFrame("Button", nil, header)
+    button:SetSize(width, 18)
+    local anchor = left and "TOPLEFT" or "TOPRIGHT"
+    button:SetPoint(anchor, header, anchor, offset, 0)
+    local label = ui.Text(button, "tiny", "muted", "semi")
+    label:SetPoint(left and "LEFT" or "RIGHT", 0, 2)
+    sortHeaders[key] = { label = label, title = title }
+    label:SetText(title .. (key == sortColumn and " ▲" or ""))
+    button:SetScript("OnClick", function()
+      if sortColumn == key then
+        sortDescending = not sortDescending
+      else
+        sortColumn, sortDescending = key, descendingFirst == true
+      end
+      for column, entry in pairs(sortHeaders) do
+        local arrow = column == sortColumn and (sortDescending and " ▼" or " ▲") or ""
+        entry.label:SetText(entry.title .. arrow)
+      end
+      scroll:SetVerticalScroll(0)
+      refresh()
+    end)
+    return button
+  end
+  makeSortHeader("quantity", "Qty", 16, 44, true, true)
+  makeSortHeader("item", "Item", 74, 48, false, true)
+  local characterHeader = makeSortHeader("character", "Character", -430 - TIME_COLUMN_WIDTH, 66)
+  makeSortHeader("ownPrice", "Your low", -350 - TIME_COLUMN_WIDTH, 76, true)
+  makeSortHeader("marketPrice", "Current / undercut", -236 - TIME_COLUMN_WIDTH, 110, true)
+  makeSortHeader("bags", "Stock", -156 - TIME_COLUMN_WIDTH, 78, true)
+  makeSortHeader("net", "On Sale", -78 - TIME_COLUMN_WIDTH, 76, true)
+  makeSortHeader("incoming", "Incoming", -TIME_COLUMN_WIDTH, 76, true)
+  makeSortHeader("expiresAt", "Time left", 0, TIME_COLUMN_WIDTH - 4)
 
   local bookHost = CreateFrame("Frame", nil, rightPane)
   bookHost:SetAllPoints(rightPane)
@@ -1487,7 +1479,6 @@ local function buildTab(panel, ui)
   end
 
   local rows, colors = {}, ui.Colors()
-  local refresh
   local selectedMarketGroup
   local function selectItem(group)
     local changed = not selectedMarketGroup or selectedMarketGroup.key ~= group.key
@@ -1687,10 +1678,6 @@ local function buildTab(panel, ui)
     end
     filterButton.text:SetText(selectedCharacters and (count == 1 and ("Character: " .. ((chars[onlyKey] and chars[onlyKey].name) or onlyKey)) or ("Characters: " .. count)) or "Characters: All")
     characterHeader:SetShown(not (selectedCharacters and count == 1))
-    itemHeader:ClearAllPoints()
-    itemHeader:SetPoint("TOPLEFT", header, "TOPLEFT", 4, -2)
-    itemHeader:SetPoint("TOPRIGHT", header, "TOPRIGHT",
-      (selectedCharacters and count == 1 and -430 or -500) - TIME_COLUMN_WIDTH, -2)
     return selectedCharacters and count == 1 and onlyKey or nil
   end
   filterButton:SetScript("OnClick", function()
@@ -2004,7 +1991,10 @@ local function buildTab(panel, ui)
       end
       table.sort(groups, function(a, b)
         if a.name:lower() ~= b.name:lower() then return a.name:lower() < b.name:lower() end
-        return (a.characterName or ""):lower() < (b.characterName or ""):lower()
+        if a.characterName:lower() ~= b.characterName:lower() then
+          return a.characterName:lower() < b.characterName:lower()
+        end
+        return a.key < b.key
       end)
       auctionGroups = groups
     end
@@ -2042,125 +2032,145 @@ local function buildTab(panel, ui)
     layoutBagGrid()
     local getItemCount = (C_Item and C_Item.GetItemCount) or _G.GetItemCount
     local now = auctionClock()
-    local onSale, incoming, totalNet, auctionsCount, soldAuctions = 0, 0, 0, 0, 0
-    local rowIndex, y = 0, 0
+    local onSale, incoming, auctionsCount, soldAuctions = 0, 0, 0, 0
+    local entries = {}
     for _, group in ipairs(groups) do
       local groupActive, groupSold, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, 0, nil
-      for _, auction in ipairs(group.auctions) do
-        if auction.sold then
-          groupSold = groupSold + 1
-          local proceeds = netProceeds(auction.price)
-          groupIncoming = groupIncoming + proceeds
-          incoming = incoming + proceeds
-          soldAuctions = soldAuctions + 1
-        else
-          groupActive = groupActive + 1
-          local gross = auction.price or 0
-          onSale = onSale + gross
-          groupNet = groupNet + netProceeds(gross)
-          auctionsCount = auctionsCount + 1
-          groupQuantity = groupQuantity + (auction.count or 0)
-          local ownUnitPrice = tonumber(auction.unitPrice) or 0
-          if ownUnitPrice > 0 and (not groupOwnLow or ownUnitPrice < groupOwnLow) then
-            groupOwnLow = ownUnitPrice
-          end
-        end
-      end
-      totalNet = totalNet + groupNet
-
-      local function nextRow()
-        rowIndex = rowIndex + 1
-        local row = rows[rowIndex] or makeRow(rowIndex)
-        row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", content, "TOPLEFT", 4, -y)
-        row:SetPoint("RIGHT", content, "RIGHT", -8, 0)
-        row.stripe:SetShown((rowIndex % 2) == 0)
-        row:Show()
-        return row
-      end
-
-      group.rowOffset = y
-      local stock = "—"
       local item = group.link or group.itemID
+      local bags, stock
       if group.characterKey == characterKey and item and getItemCount then
-        local bags = getItemCount(item)
+        bags = getItemCount(item)
         local total = getItemCount(item, true)
         if bags and total then
           stock = string.format("%d (Bank: %d)", bags, math.max(0, total - bags))
         end
       end
-      local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
-        or (GetItemIcon and GetItemIcon(group.itemID)))
       local quote = marketQuotes[groupMarketKey(group)]
-      local status = quoteStatus(quote)
-      local marketPrice = quote and quote.competitor
-      local showDetails = groupAuctions and #group.auctions > 1 and expandedAuctions[group.key]
-      local selected = matchesSelection(group, selectedGroup)
-      local function drawItemRow(auction)
-        local label = group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r"
-        local quantity, ownPrice, net, soldNet = groupQuantity, groupOwnLow, groupNet, groupIncoming
-        if auction then
-          label = group.name .. (auction.sold and " |cff999999(Sold)|r" or "")
-          quantity = auction.count or 0
-          ownPrice = not auction.sold and tonumber(auction.unitPrice) or nil
-          if ownPrice and ownPrice <= 0 then ownPrice = nil end
-          local proceeds = netProceeds(auction.price)
-          net, soldNet = auction.sold and 0 or proceeds, auction.sold and proceeds or 0
-        end
-        local difference = marketPrice and ownPrice and (marketPrice - ownPrice) or nil
-        local currentText = quote and (quote.partial and "None in results" or "No competing buyouts") or "—"
-        if marketPrice then
-          currentText = formatCopper(marketPrice)
-          if difference then
-            local sign = difference > 0 and "+" or difference < 0 and "-" or ""
-            currentText = currentText .. " (" .. sign .. formatCopper(math.abs(difference)) .. ")"
+      local summary = {
+        group = group, item = group.name:lower(), character = group.characterName:lower(),
+        bags = stock and bags or nil, stock = stock or "—", quote = quote,
+        marketPrice = quote and quote.competitor,
+        icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
+          or (GetItemIcon and GetItemIcon(group.itemID))),
+        selected = matchesSelection(group, selectedGroup),
+      }
+      for _, auction in ipairs(group.auctions) do
+        local gross = auction.price or 0
+        local proceeds = netProceeds(gross)
+        local ownPrice = not auction.sold and tonumber(auction.unitPrice) or nil
+        if ownPrice and ownPrice <= 0 then ownPrice = nil end
+        local quantity = auction.count or 0
+        if auction.sold then
+          groupSold = groupSold + 1
+          groupIncoming = groupIncoming + proceeds
+          incoming = incoming + proceeds
+          soldAuctions = soldAuctions + 1
+        else
+          groupActive = groupActive + 1
+          onSale = onSale + gross
+          groupNet = groupNet + proceeds
+          auctionsCount = auctionsCount + 1
+          groupQuantity = groupQuantity + quantity
+          if ownPrice and (not groupOwnLow or ownPrice < groupOwnLow) then
+            groupOwnLow = ownPrice
           end
         end
-        if quote and status ~= "Live" then
-          currentText = currentText .. (status == "Partial results" and " *" or " · " .. status)
+        if not groupAuctions then
+          entries[#entries + 1] = {
+            summary = summary, auction = auction, order = #entries + 1, quantity = quantity,
+            ownPrice = ownPrice, expiresAt = auctionExpiry(auction, group),
+            net = not auction.sold and proceeds > 0 and proceeds or nil,
+            incoming = auction.sold and proceeds > 0 and proceeds or nil,
+          }
         end
-        local row = nextRow()
-        local height = auction and ROW_HEIGHT or GROUP_HEIGHT
-        row:SetHeight(height)
-        row.itemID, row.link = group.itemID, (auction and auction.link) or group.link
-        row.groupKey, row.group = group.key, group
-        row.selection:SetShown(selected)
-        row.character:SetText(onlyCharacter and "" or group.characterName)
-        row.character:SetShown(not onlyCharacter)
-        row.listing:ClearAllPoints()
-        row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
-        row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
-        row.listing:SetText(label)
-        row.quantity:SetText((auction or quantity > 0) and (tostring(quantity) .. " x") or "")
-        row.stock:SetText(stock)
-        row.icon:SetTexture(icon)
-        row.icon:SetShown(icon ~= nil)
-        row.price:SetText(money(ui, ownPrice))
-        row.current:SetText(currentText)
-        row.net:SetText(money(ui, net))
-        row.incoming:SetText(money(ui, soldNet))
-        setItemQualityColor(row.listing, (auction and auction.quality) or group.quality)
-        setColor(row.price, "teal")
-        setColor(row.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
-        setColor(row.net, "text")
-        setColor(row.incoming, "text")
-        setRowExpiry(row, auction or group.auctions[1], group, now)
-        row.expand:SetShown(not auction and #group.auctions > 1)
-        row.expand.text:SetText(showDetails and "−" or "+")
-        y = y + height
       end
-
       if groupAuctions then
-        drawItemRow()
-      else
-        for _, auction in ipairs(group.auctions) do drawItemRow(auction) end
+        entries[#entries + 1] = {
+          summary = summary, order = #entries + 1, quantity = groupQuantity, ownPrice = groupOwnLow,
+          net = groupNet > 0 and groupNet or nil, incoming = groupIncoming > 0 and groupIncoming or nil,
+          expiresAt = auctionExpiry(group.auctions[1], group),
+          label = group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r",
+        }
       end
-      group.rowBottom = y
+    end
+
+    table.sort(entries, function(a, b)
+      local aValue = a[sortColumn] or a.summary[sortColumn]
+      local bValue = b[sortColumn] or b.summary[sortColumn]
+      if aValue == bValue then return a.order < b.order end
+      if aValue == nil then return false end
+      if bValue == nil then return true end
+      if sortDescending then return aValue > bValue end
+      return aValue < bValue
+    end)
+
+    local rowIndex, y = 0, 0
+    local function nextRow(height)
+      rowIndex = rowIndex + 1
+      local row = rows[rowIndex] or makeRow(rowIndex)
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", content, "TOPLEFT", 4, -y)
+      row:SetPoint("RIGHT", content, "RIGHT", -8, 0)
+      row.stripe:SetShown((rowIndex % 2) == 0)
+      row:SetHeight(height)
+      row.offset = y
+      y = y + height
+      row:Show()
+      return row
+    end
+    for _, entry in ipairs(entries) do
+      local summary, auction = entry.summary, entry.auction
+      local group = summary.group
+      local quote, marketPrice = summary.quote, summary.marketPrice
+      local status = quoteStatus(quote)
+      local showDetails = groupAuctions and #group.auctions > 1 and expandedAuctions[group.key]
+      local label = entry.label
+      if auction then
+        label = group.name .. (auction.sold and " |cff999999(Sold)|r" or "")
+      end
+      local quantity, ownPrice = entry.quantity, entry.ownPrice
+      local difference = marketPrice and ownPrice and (marketPrice - ownPrice) or nil
+      local currentText = quote and (quote.partial and "None in results" or "No competing buyouts") or "—"
+      if marketPrice then
+        currentText = formatCopper(marketPrice)
+        if difference then
+          local sign = difference > 0 and "+" or difference < 0 and "-" or ""
+          currentText = currentText .. " (" .. sign .. formatCopper(math.abs(difference)) .. ")"
+        end
+      end
+      if quote and status ~= "Live" then
+        currentText = currentText .. (status == "Partial results" and " *" or " · " .. status)
+      end
+      local row = nextRow(auction and ROW_HEIGHT or GROUP_HEIGHT)
+      row.itemID, row.link = group.itemID, (auction and auction.link) or group.link
+      row.groupKey, row.group = group.key, group
+      row.selection:SetShown(summary.selected)
+      row.character:SetText(onlyCharacter and "" or group.characterName)
+      row.character:SetShown(not onlyCharacter)
+      row.listing:ClearAllPoints()
+      row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
+      row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
+      row.listing:SetText(label)
+      row.quantity:SetText((auction or quantity > 0) and (tostring(quantity) .. " x") or "")
+      row.stock:SetText(summary.stock)
+      row.icon:SetTexture(summary.icon)
+      row.icon:SetShown(summary.icon ~= nil)
+      row.price:SetText(money(ui, ownPrice))
+      row.current:SetText(currentText)
+      row.net:SetText(money(ui, entry.net))
+      row.incoming:SetText(money(ui, entry.incoming))
+      setItemQualityColor(row.listing, (auction and auction.quality) or group.quality)
+      setColor(row.price, "teal")
+      setColor(row.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
+      setColor(row.net, "text")
+      setColor(row.incoming, "text")
+      setRowExpiry(row, auction or group.auctions[1], group, now)
+      row.expand:SetShown(not auction and #group.auctions > 1)
+      row.expand.text:SetText(showDetails and "−" or "+")
 
       if showDetails then
         for i, auction in ipairs(group.auctions) do
-          local row = nextRow()
-          row:SetHeight(ROW_HEIGHT)
+          local row = nextRow(ROW_HEIGHT)
           row.itemID, row.link, row.groupKey = group.itemID, auction.link or group.link, group.key
           row.group = group
           row.selection:Hide()
@@ -2180,26 +2190,18 @@ local function buildTab(panel, ui)
           row.net:SetText(not auction.sold and proceeds or "")
           row.incoming:SetText(auction.sold and proceeds or "")
           setRowExpiry(row, auction, group, now)
-          y = y + ROW_HEIGHT
         end
       end
 
     end
 
     for i = rowIndex + 1, #rows do rows[i]:Hide() end
-    footer:ClearAllPoints()
-    footer:SetPoint("TOPLEFT", content, "TOPLEFT", 4, -y)
-    footer:SetPoint("RIGHT", content, "RIGHT", -8, 0)
-    footer.net:SetText(totalNet > 0 and money(ui, totalNet) or "")
-    footer.incoming:SetText(incoming > 0 and money(ui, incoming) or "")
-    setColor(footer.net, "text")
-    setColor(footer.incoming, "text")
     metricValues[1]:SetText(moneyWithCoins(onSale))
     metricValues[2]:SetText(tostring(auctionsCount))
     metricValues[3]:SetText(moneyWithCoins(incoming))
     metricValues[4]:SetText(tostring(soldAuctions))
     for i = 1, #metricValues do setColor(metricValues[i], "text") end
-    content:SetHeight(math.max(1, y + footer:GetHeight()))
+    content:SetHeight(math.max(1, y))
     refreshOfferbook(selectedGroup)
   end
 
@@ -2236,11 +2238,16 @@ local function buildTab(panel, ui)
     else
       local top = scroll:GetVerticalScroll()
       local bottom = top + scroll:GetHeight()
+      local visibleGroups = {}
+      for _, row in ipairs(rows) do
+        if not row:IsShown() or row.offset > bottom then break end
+        if row.offset + row:GetHeight() >= top then visibleGroups[row.group] = true end
+      end
       local groupVisible
       for _, candidate in ipairs(auctionGroups or {}) do
         local candidateKey = groupMarketKey(candidate)
         local checked = lastMarketQuery[candidateKey] or -math.huge
-        local visible = candidate.rowBottom >= top and candidate.rowOffset <= bottom
+        local visible = visibleGroups[candidate] == true
         if candidateKey and candidateKey ~= selectedKey and now - checked >= MARKET_REFRESH_INTERVAL
           and (not group or (visible and not groupVisible) or (visible == groupVisible and checked < oldest)) then
           group, key, oldest, groupVisible = candidate, candidateKey, checked, visible

@@ -17,6 +17,8 @@ The tab uses `MidasAPI.RegisterModule` (module API v4) and `MidasAPI.UI` for its
 
 Uncheck **Group auctions** next to the character selector to show one row per auction, with its own quantity, unit price, proceeds, and time left. Check it to restore the expandable item groups. Grouping is enabled by default, and the addon remembers your choice across sessions.
 
+Click any auction table header to sort, and click it again to reverse the order. Amounts start highest first, and **Time left** starts with the soonest expiry. The arrow shows the current direction. In grouped view, the item groups move together and expanded auctions stay under their group. **Current / undercut** sorts by the competing unit price, **Stock** sorts by the bag count, and missing values stay at the bottom.
+
 The auctions table's **Stock** column shows the current character's bag count followed by the personal bank count, for example `20 (Bank: 100)`. Other characters' rows show a dash.
 
 The last column, **Time left**, counts down from the saved auction snapshot even while the Auction House is closed. Grouped rows show the earliest recorded expiry. Click **+** to see each auction's time. A **≤** prefix marks a countdown based on the upper end of a time band, used when the client or an older snapshot only provides a band.
