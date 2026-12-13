@@ -888,7 +888,8 @@ local function buildTab(panel, ui)
   local characterHeader = makeSortHeader("character", "Character", -430 - TIME_COLUMN_WIDTH, 66)
   makeSortHeader("ownPrice", "Your low", -350 - TIME_COLUMN_WIDTH, 76, true)
   makeSortHeader("marketPrice", "Current / undercut", -236 - TIME_COLUMN_WIDTH, 110, true)
-  makeSortHeader("bags", "Stock", -156 - TIME_COLUMN_WIDTH, 78, true)
+  makeSortHeader("bags", "Stock", -196 - TIME_COLUMN_WIDTH, 38, true)
+  makeSortHeader("bank", "Bank", -156 - TIME_COLUMN_WIDTH, 38, true)
   makeSortHeader("net", "On Sale", -78 - TIME_COLUMN_WIDTH, 76, true)
   makeSortHeader("incoming", "Incoming", -TIME_COLUMN_WIDTH, 76, true)
   makeSortHeader("expiresAt", "Time left", 0, TIME_COLUMN_WIDTH - 4)
@@ -1881,10 +1882,15 @@ local function buildTab(panel, ui)
     row.current:SetWidth(110)
     row.current:SetJustifyH("RIGHT")
     row.stock = ui.Text(row, "tiny", "sub")
-    row.stock:SetPoint("RIGHT", row, "RIGHT", -156 - TIME_COLUMN_WIDTH, 0)
-    row.stock:SetWidth(78)
+    row.stock:SetPoint("RIGHT", row, "RIGHT", -196 - TIME_COLUMN_WIDTH, 0)
+    row.stock:SetWidth(38)
     row.stock:SetJustifyH("RIGHT")
     row.stock:SetWordWrap(false)
+    row.bank = ui.Text(row, "tiny", "sub")
+    row.bank:SetPoint("RIGHT", row, "RIGHT", -156 - TIME_COLUMN_WIDTH, 0)
+    row.bank:SetWidth(38)
+    row.bank:SetJustifyH("RIGHT")
+    row.bank:SetWordWrap(false)
     row.net = ui.Text(row, "small", "green")
     row.net:SetPoint("RIGHT", row, "RIGHT", -78 - TIME_COLUMN_WIDTH, 0)
     row.net:SetWidth(76)
@@ -2037,18 +2043,18 @@ local function buildTab(panel, ui)
     for _, group in ipairs(groups) do
       local groupActive, groupSold, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, 0, nil
       local item = group.link or group.itemID
-      local bags, stock
+      local bags, bank
       if group.characterKey == characterKey and item and getItemCount then
         bags = getItemCount(item)
         local total = getItemCount(item, true)
         if bags and total then
-          stock = string.format("%d (Bank: %d)", bags, math.max(0, total - bags))
+          bank = math.max(0, total - bags)
         end
       end
       local quote = marketQuotes[groupMarketKey(group)]
       local summary = {
         group = group, item = group.name:lower(), character = group.characterName:lower(),
-        bags = stock and bags or nil, stock = stock or "—", quote = quote,
+        bags = bags, bank = bank, quote = quote,
         marketPrice = quote and quote.competitor,
         icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
           or (GetItemIcon and GetItemIcon(group.itemID))),
@@ -2152,7 +2158,8 @@ local function buildTab(panel, ui)
       row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
       row.listing:SetText(label)
       row.quantity:SetText((auction or quantity > 0) and (tostring(quantity) .. " x") or "")
-      row.stock:SetText(summary.stock)
+      row.stock:SetText(summary.bags or "—")
+      row.bank:SetText(summary.bank or "—")
       row.icon:SetTexture(summary.icon)
       row.icon:SetShown(summary.icon ~= nil)
       row.price:SetText(money(ui, ownPrice))
@@ -2186,6 +2193,7 @@ local function buildTab(panel, ui)
           row.price:SetText(not auction.sold and money(ui, auction.unitPrice) or "")
           row.current:SetText("")
           row.stock:SetText("")
+          row.bank:SetText("")
           local proceeds = money(ui, netProceeds(auction.price))
           row.net:SetText(not auction.sold and proceeds or "")
           row.incoming:SetText(auction.sold and proceeds or "")
