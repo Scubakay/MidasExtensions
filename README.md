@@ -19,13 +19,13 @@ The auctions table's **Stock** column shows the current character's bag count fo
 
 The last column, **Time left**, counts down from the saved auction snapshot even while the Auction House is closed. Grouped rows show the earliest recorded expiry. Click **+** to see each auction's time. A **≤** prefix marks a countdown based on the upper end of a time band, used when the client or an older snapshot only provides a band.
 
-The **Bags** panel below the table shows the current character's unbound items, including those in the equipped reagent bag on WoW Forever. Matching stacks share one icon. Select an icon or an auction row to open the item's offer book and selling form. This also lets you post an item directly from your bags when it has no active auctions.
+The **Bags** panel below the table shows the current character's unbound items, including those in the equipped reagent bag on WoW Forever. Matching stacks share one icon. Selecting a bag icon or an auction row highlights the matching entries in both lists and opens the item's offer book and selling form. You can post directly from your bags before you have any active auctions. After you post the last copy, the bag icon disappears and the item stays selected with zero bag stock.
 
 Right-click a bag icon to add or remove a favorite. Favorites are saved across sessions and appear in a separate section above the other bag items whenever they are in your bags.
 
 Above the selling form, the selected item shows its bag and listed counts, Midas current and fair prices, sell odds at fair, and crafting costs and returns where available. The one-week chart plots daily scan lows, the current fair-price reference, and scanned quantities. Hover the item icon to see its full tooltip.
 
-The selected item has Midas-style chips for **Chart**, **Tree**, **Book**, **Heat**, **Trades**, **Stock**, and **Watch**. **Chart** opens the item directly in Charts. The other chips open the item's Midas menu, where their actions appear when available.
+**Chart** opens the selected item in Midas Charts. The **Tree**, **Book**, **Heat**, **Trades**, and **Stock** chips are dimmed until direct links are available. Right-click any chip for item-specific actions, including adding or removing the item from the watchlist. **Watched** indicates that the item is on the watchlist.
 
 The deposit appears beside the duration selector and updates with the selected quantity and duration. On WoW Forever, a tilde marks an estimate based on vendor value when the client cannot quote a deposit.
 

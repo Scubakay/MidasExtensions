@@ -387,6 +387,18 @@ local function groupMarketKey(group)
   if group.itemID then return group.marketKey or group.itemID end
 end
 
+local function matchesSelection(item, selected)
+  if not selected then return false end
+  if item.key and item.key == selected.key then return true end
+  if not item.itemID or item.itemID ~= selected.itemID then return false end
+  if item.auctionItemKey and selected.auctionItemKey then
+    return marketKey(item.auctionItemKey) == marketKey(selected.auctionItemKey)
+  end
+  local payload, selectedPayload = itemLinkPayload(item.link), itemLinkPayload(selected.link)
+  if not modernAH then return itemSuffix(item.link) == itemSuffix(selected.link) end
+  return payload ~= nil and payload == selectedPayload
+end
+
 local function knownAuctionItemKey(auction, knownKeys)
   local key = auction.auctionItemKey or knownKeys[auction.marketKey]
   if key or not (auction.itemID and C_AuctionHouse.GetItemKeyInfo) then return key end
@@ -691,34 +703,40 @@ local function makeItemLinks(parent, ui)
   local bar = CreateFrame("Frame", nil, parent)
   bar:SetHeight(20)
   local descriptors = {
-    { "Chart", "accent", "Open the item's price history." },
-    { "Tree", "mint", "Choose Craft tree in the item's menu." },
-    { "Book", "blue", "Choose Offer book in the item's menu to see the last Midas scan." },
-    { "Heat", "teal", "Choose Heat map in the item's menu." },
-    { "Trades", "green", "Choose Your trades in the item's menu." },
-    { "Stock", "purple", "Choose Your stock in the item's menu." },
-    { "+ Watch", "accent", "Add or remove the item from the watchlist in its menu." },
+    { "Chart", "Chart", true },
+    { "Tree", "Craft tree" },
+    { "Book", "Offer book" },
+    { "Heat", "Heat map" },
+    { "Trades", "Your trades" },
+    { "Stock", "Your stock" },
   }
   local item
   local chips = {}
   for i, descriptor in ipairs(descriptors) do
-    local label, color, tip = unpack(descriptor)
-    local chart = i == 1
-    local watch = i == #descriptors
+    local label, destination, direct = unpack(descriptor)
     local chip = ui.Chip(bar, 20, true)
-    chip.width = chip:Set(label, nil, color, watch)
-    chip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    chip.width = chip:Set(label, nil, direct and "accent" or "muted", not direct)
+    if direct then
+      chip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    else
+      chip:RegisterForClicks("RightButtonUp")
+    end
     chip:SetScript("OnClick", function(_, mouseButton)
       if not item then return end
-      if chart and mouseButton == "LeftButton" then
-        ui.OpenChart(item)
-      else
+      if mouseButton == "RightButton" then
         ui.ItemMenu(item)
+      elseif direct then
+        ui.OpenChart(item)
       end
     end)
-    ui.HelpTip(chip, label, { tip })
+    local tip = direct and "Open the item's price history."
+      or ("Right-click and choose " .. destination .. " when available.")
+    ui.HelpTip(chip, destination, { tip })
     chips[i] = chip
   end
+  local watchStatus = ui.Text(bar, "tiny", "accent", "semi")
+  watchStatus:SetText("Watched")
+  watchStatus:Hide()
   local function layout()
     local width = bar:GetWidth()
     if width <= 0 then return end
@@ -729,20 +747,21 @@ local function makeItemLinks(parent, ui)
       chip:SetPoint("TOPLEFT", bar, "TOPLEFT", x, -y)
       x = x + chip.width + 6
     end
+    if watchStatus:IsShown() then
+      if x > 0 and x + watchStatus:GetStringWidth() > width then x, y = 0, y + 26 end
+      watchStatus:ClearAllPoints()
+      watchStatus:SetPoint("LEFT", bar, "TOPLEFT", x, -y - 10)
+    end
     if bar:GetHeight() ~= y + 20 then bar:SetHeight(y + 20) end
   end
   bar:SetScript("OnSizeChanged", layout)
-  local previousWatchLabel = "+ Watch"
   return bar, function(selected)
     item = selected
     bar:SetShown(item ~= nil)
     if not item then return end
-    local watched = MidasAPI.Has("watchlist") and MidasAPI.IsWatched(item)
-    local label = watched and "Watched" or "+ Watch"
-    if label ~= previousWatchLabel then
-      local chip = chips[#chips]
-      chip.width = chip:Set(label, nil, "accent", true)
-      previousWatchLabel = label
+    local watched = MidasAPI.Has("watchlist") and MidasAPI.IsWatched(item) == true
+    if watchStatus:IsShown() ~= watched then
+      watchStatus:SetShown(watched)
       layout()
     end
   end
@@ -1457,12 +1476,11 @@ local function buildTab(panel, ui)
   end
 
   local rows, colors = {}, ui.Colors()
-  local selectedKey
   local refresh
   local selectedMarketGroup
-  local function selectItem(key)
-    local changed = selectedKey ~= key
-    selectedKey = key
+  local function selectItem(group)
+    local changed = not selectedMarketGroup or selectedMarketGroup.key ~= group.key
+    selectedMarketGroup = group
     refresh()
     if changed and selectedMarketGroup then
       local searchKey = groupMarketKey(selectedMarketGroup)
@@ -1527,7 +1545,7 @@ local function buildTab(panel, ui)
           if mouseButton == "RightButton" then
             openBagMenu(self)
           else
-            selectItem(self.item.key)
+            selectItem(self.item)
           end
         end)
         grid.buttons[i] = button
@@ -1536,7 +1554,7 @@ local function buildTab(panel, ui)
       local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(item.itemID))
         or (GetItemIcon and GetItemIcon(item.itemID)) or "Interface\\Icons\\INV_Misc_QuestionMark"
       button.icon:SetTexture(icon)
-      button.selection:SetShown(selectedKey == item.key)
+      button.selection:SetShown(matchesSelection(item, selectedMarketGroup))
       button.count:SetText(item.qty > 1 and tostring(item.qty) or "")
       button.countBacking:SetShown(item.qty > 1)
       button:ClearAllPoints()
@@ -1551,9 +1569,9 @@ local function buildTab(panel, ui)
   end
   local function layoutBagGrid()
     local columns = math.max(1, math.floor((bagGrid.viewport:GetWidth() - 8) / 38))
-    if gridRevision == displayedBagRevision and gridColumns == columns and gridSelection == selectedKey then return end
+    if gridRevision == displayedBagRevision and gridColumns == columns and gridSelection == selectedMarketGroup then return end
     bagMenu:Hide()
-    gridRevision, gridColumns, gridSelection = displayedBagRevision, columns, selectedKey
+    gridRevision, gridColumns, gridSelection = displayedBagRevision, columns, selectedMarketGroup
     local favorites = bagFavorites()
     local starred, remaining = {}, {}
     for _, item in ipairs(bagItems) do
@@ -1866,7 +1884,7 @@ local function buildTab(panel, ui)
     end)
     row:SetScript("OnLeave", function() ui.HideTip() end)
     row:SetScript("OnClick", function(self, button)
-      if self.groupKey then selectItem(self.groupKey) end
+      if self.group then selectItem(self.group) end
       if button == "RightButton" and (self.itemID or self.link) then
         ui.ItemMenu(self.itemID or self.link)
       end
@@ -1953,26 +1971,34 @@ local function buildTab(panel, ui)
       auctionGroups = groups
     end
     local characterKey = currentCharacter()
+    local selectedKey = selectedMarketGroup and selectedMarketGroup.key
     local selectedGroup = bagItemsByKey[selectedKey]
     if not selectedGroup then
       for _, group in ipairs(groups) do
         if group.key == selectedKey then selectedGroup = group; break end
       end
     end
+    local missingSelection = not selectedGroup and selectedMarketGroup ~= nil
     if not selectedGroup then
-      selectedGroup = groups[1] or bagItems[1]
-      selectedKey = selectedGroup and selectedGroup.key or nil
+      selectedGroup = selectedMarketGroup or groups[1] or bagItems[1]
     end
-    local bagItem = bagItemsByKey[selectedKey]
-    if bagItem then
+    if selectedGroup and selectedGroup.qty then
       local snapshot = MidasAuctionsDB and MidasAuctionsDB.characters and MidasAuctionsDB.characters[characterKey]
-      local payload = itemLinkPayload(bagItem.link)
-      bagItem.auctions = {}
+      selectedGroup.qty = bagItemsByKey[selectedGroup.key] and selectedGroup.qty or 0
+      selectedGroup.auctions = {}
       for _, auction in ipairs(snapshot and snapshot.auctions or {}) do
-        if auction.itemID == bagItem.itemID and (not payload or itemLinkPayload(auction.link) == payload) then
-          bagItem.auctions[#bagItem.auctions + 1] = auction
+        if matchesSelection(auction, selectedGroup) then
+          selectedGroup.auctions[#selectedGroup.auctions + 1] = auction
         end
       end
+    elseif missingSelection then
+      local snapshot = MidasAuctionsDB and MidasAuctionsDB.characters
+        and MidasAuctionsDB.characters[selectedGroup.characterKey]
+      local auctions = {}
+      for _, auction in ipairs(snapshot and snapshot.auctions or {}) do
+        if matchesSelection(auction, selectedGroup) then auctions[#auctions + 1] = auction end
+      end
+      selectedGroup.auctions = auctions
     end
     selectedMarketGroup = selectedGroup
     layoutBagGrid()
@@ -2019,7 +2045,8 @@ local function buildTab(panel, ui)
       group.rowOffset = y
       itemRow.itemID, itemRow.link = group.itemID, group.link
       itemRow.groupKey = group.key
-      itemRow.selection:SetShown(group.key == selectedKey)
+      itemRow.group = group
+      itemRow.selection:SetShown(matchesSelection(group, selectedGroup))
       itemRow:SetHeight(GROUP_HEIGHT)
       itemRow.character:SetText(onlyCharacter and "" or group.characterName)
       itemRow.character:SetShown(not onlyCharacter)
@@ -2077,6 +2104,7 @@ local function buildTab(panel, ui)
           local row = nextRow()
           row:SetHeight(ROW_HEIGHT)
           row.itemID, row.link, row.groupKey = group.itemID, auction.link or group.link, group.key
+          row.group = group
           row.selection:Hide()
           row.expand:Hide()
           row.icon:Hide()
