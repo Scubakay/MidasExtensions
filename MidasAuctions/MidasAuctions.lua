@@ -20,6 +20,8 @@ local handleMarketEvent
 local marketQuotes = {}
 local marketErrors = {}
 local marketRequest
+local postingGroup
+local postedRefreshes = {}
 local nextOwnedQuery = 0
 local ownedQueryPending = false
 local nextMarketQuery = 0
@@ -138,6 +140,7 @@ if modernAH then
   safeRegister("COMMODITY_SEARCH_RESULTS_ADDED")
   safeRegister("AUCTION_HOUSE_NEW_RESULTS_RECEIVED")
   safeRegister("AUCTION_HOUSE_AUCTION_CREATED")
+  safeRegister("AUCTION_HOUSE_POST_ERROR")
   safeRegister("AUCTION_CANCELED")
 else
   safeRegister("AUCTION_ITEM_LIST_UPDATE")
@@ -165,7 +168,7 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
   elseif event == "AUCTION_HOUSE_CLOSED" then
     auctionHouseOpen = false
     ownedQueryPending = false
-    marketRequest = nil
+    marketRequest, postingGroup, postedRefreshes = nil, nil, {}
     if refreshTab then refreshTab() end
   elseif event == ownedUpdateEvent then
     if not auctionHouseOpen then return end
@@ -173,7 +176,17 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     ownedQueryPending = false
     if captureAuctions then captureAuctions() end
     if refreshTab then refreshTab() end
-  elseif event == "AUCTION_HOUSE_AUCTION_CREATED" or event == "AUCTION_CANCELED" then
+  elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
+    ownedQueryPending = true
+    if postingGroup then
+      local key = postingGroup.searchKey
+      postedRefreshes[key] = postingGroup.group
+      postingGroup = nil
+      if updateMarket then updateMarket() end
+    end
+  elseif event == "AUCTION_HOUSE_POST_ERROR" then
+    postingGroup = nil
+  elseif event == "AUCTION_CANCELED" then
     ownedQueryPending = true
   elseif event == "GET_ITEM_INFO_RECEIVED" then
     bagRevision = bagRevision + 1
@@ -509,8 +522,8 @@ auctionEvents:SetScript("OnUpdate", function(self, elapsed)
     lastMarketQuery[marketRequest.key] = GetTime()
     marketRequest = nil
   end
-  if ownedQueryPending then requestAuctions() end
-  if updateMarket then updateMarket() end
+  local waitingForPostRefresh = updateMarket and updateMarket()
+  if ownedQueryPending and not waitingForPostRefresh then requestAuctions() end
 end)
 
 if not modernAH and hooksecurefunc and type(QueryAuctionItems) == "function" then
@@ -1233,6 +1246,8 @@ local function buildTab(panel, ui)
     local isCommodity = itemStatus == 2
     local post = isCommodity and ah.PostCommodity or ah.PostItem
     if type(post) ~= "function" then postStatus:SetText("Posting is unavailable on this client."); return end
+    local searchKey = groupMarketKey(group)
+    postingGroup = searchKey and { group = group, searchKey = searchKey } or nil
     local ok, needsConfirmation
     if isCommodity then
       ok, needsConfirmation = pcall(post, location, duration, quantity, copper)
@@ -1240,6 +1255,7 @@ local function buildTab(panel, ui)
       ok, needsConfirmation = pcall(post, location, duration, quantity, nil, copper)
     end
     if not ok then
+      postingGroup = nil
       postStatus:SetText("Could not post: " .. tostring(needsConfirmation))
     elseif needsConfirmation then
       postStatus:SetText("Confirm the posting in the Auction House.")
@@ -1381,8 +1397,12 @@ local function buildTab(panel, ui)
         button.icon = button:CreateTexture(nil, "ARTWORK")
         button.icon:SetPoint("TOPLEFT", 2, -2)
         button.icon:SetPoint("BOTTOMRIGHT", -2, 2)
-        button.count = ui.Text(button, "small", "text", "semi")
-        button.count:SetPoint("BOTTOMRIGHT", -2, 1)
+        button.count = ui.Text(button, 12, "text", "semi")
+        button.count:SetPoint("BOTTOMRIGHT", -4, 3)
+        button.countBacking = button:CreateTexture(nil, "ARTWORK", nil, 1)
+        button.countBacking:SetPoint("TOPLEFT", button.count, "TOPLEFT", -2, 1)
+        button.countBacking:SetPoint("BOTTOMRIGHT", button.count, "BOTTOMRIGHT", 2, -1)
+        button.countBacking:SetColorTexture(0, 0, 0, 0.9)
         button:SetScript("OnEnter", function(self)
           ui.ShowItemTip(self, self.item.link or self.item.itemID)
         end)
@@ -1403,6 +1423,7 @@ local function buildTab(panel, ui)
       button.icon:SetTexture(icon)
       button.selection:SetShown(selectedKey == item.key)
       button.count:SetText(item.qty > 1 and tostring(item.qty) or "")
+      button.countBacking:SetShown(item.qty > 1)
       button:ClearAllPoints()
       local index = i - 1
       button:SetPoint("TOPLEFT", grid.content, "TOPLEFT", (index % columns) * step,
@@ -1925,12 +1946,16 @@ local function buildTab(panel, ui)
       refresh()
     end
     if not auctionHouseOpen then return end
-    requestAuctions()
-    if marketRequest or now < nextMarketQuery or searchConflictsWithMidasScan() then return end
+    local postKey, postGroup = next(postedRefreshes)
+    local waitingForPostRefresh = postKey ~= nil
+    if not waitingForPostRefresh then requestAuctions() end
+    if marketRequest or now < nextMarketQuery or searchConflictsWithMidasScan() then
+      return waitingForPostRefresh
+    end
     if modernAH then
       if not C_AuctionHouse.SendSearchQuery then return end
       if C_AuctionHouse.IsThrottledMessageSystemReady
-        and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
+        and not C_AuctionHouse.IsThrottledMessageSystemReady() then return waitingForPostRefresh end
     elseif not (QueryAuctionItems and CanSendAuctionQuery and CanSendAuctionQuery()) then
       return
     end
@@ -1938,7 +1963,10 @@ local function buildTab(panel, ui)
     local group, key, oldest
     local selected = selectedMarketGroup
     local selectedKey = selected and groupMarketKey(selected)
-    if selectedKey and now - (lastMarketQuery[selectedKey] or -math.huge) >= SELECTED_REFRESH_INTERVAL then
+    if postKey then
+      group, key = postGroup, postKey
+      postedRefreshes[postKey] = nil
+    elseif selectedKey and now - (lastMarketQuery[selectedKey] or -math.huge) >= SELECTED_REFRESH_INTERVAL then
       group, key = selected, selectedKey
     else
       local top = scroll:GetVerticalScroll()
