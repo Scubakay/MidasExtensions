@@ -31,7 +31,7 @@ The deposit appears beside the duration selector and updates with the selected q
 
 After the Auction House confirms a post from the selling form, the posted item's offer book gets the next available search.
 
-Quantity shows your saved preference for the item. **Posting** shows how many items will actually be listed, capped by the available bag stock. With **Sell all** checked, both show the current bag count.
+Quantity shows your saved preference for the item. **Posting** shows how many items will actually be listed, capped by the available bag stock. With **Sell all** checked, both show the current bag count. **Total** shows what you would receive after the Auction House cut if the full posting quantity sells at the entered unit price.
 
 While the Auction House and Auctions tab are open, the addon gives the selected item first priority and refreshes the other rows in rotation, favoring rows on screen. The selected item becomes eligible again after 5 seconds and other items after 15 seconds. The addon sends one market search at a time with at least 1.5 seconds between searches. The game client's readiness and response time determine the actual cadence. On the modern Auction House, owned listings and offer-book searches can refresh while Midas waits for a full market snapshot. Offer-book searches pause during Midas quick and price scans because those use the search interface. Legacy requests still wait during scans. The addon also rechecks your owned list about every 10 seconds while the tab is visible.
 

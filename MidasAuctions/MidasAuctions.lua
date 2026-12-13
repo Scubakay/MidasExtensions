@@ -773,7 +773,7 @@ local function buildTab(panel, ui)
 
   local metricLabels, metricValues = {}, {}
   local metricNames = { "On Sale", "Auctions", "Incoming", "Sold" }
-  local function headerMoney(copper)
+  local function moneyWithCoins(copper)
     local gold = math.floor(copper / 10000)
     local silver = math.floor(copper / 100) % 100
     local coins = {}
@@ -1007,13 +1007,13 @@ local function buildTab(panel, ui)
   local salesForm = ui.Surface(bookHost, "bg1", "border")
   salesForm:SetPoint("BOTTOMLEFT", bookHost, "BOTTOMLEFT", 0, 0)
   salesForm:SetPoint("BOTTOMRIGHT", bookHost, "BOTTOMRIGHT", 0, 0)
-  salesForm:SetHeight(99)
+  salesForm:SetHeight(115)
   stockInfo:SetPoint("BOTTOMLEFT", salesForm, "TOPLEFT", 4, 9)
   stockInfo:SetPoint("BOTTOMRIGHT", salesForm, "TOPRIGHT", -4, 9)
   local function makeEntry(width, x, iconInset)
     local field = ui.Surface(salesForm, "bg1", "border")
     field:SetSize(width, 24)
-    if x then field:SetPoint("TOPLEFT", salesForm, "TOPLEFT", x, -17) end
+    if x then field:SetPoint("TOPLEFT", salesForm, "TOPLEFT", x, -45) end
     local edit = CreateFrame("EditBox", nil, field)
     edit:SetAllPoints(field)
     edit:SetAutoFocus(false)
@@ -1056,7 +1056,7 @@ local function buildTab(panel, ui)
   copperInput:SetMaxLetters(2)
   quantityInput:SetNumeric(true)
   local duration = 2
-  local recalculateDeposit
+  local updateSaleEstimates
   local depthRows = {}
   local suppressPriceEdit, priceManuallyEdited = false, false
   local function readPriceCopper()
@@ -1082,6 +1082,15 @@ local function buildTab(panel, ui)
   local function priceHasFocus()
     return goldInput:HasFocus() or silverInput:HasFocus() or copperInput:HasFocus()
   end
+  local function postingUnitPrice(copper)
+    if not modernAH then return copper end
+    local supportsCopper = C_AuctionHouse.SupportsCopperValues
+    if supportsCopper then
+      local ok, supported = pcall(supportsCopper)
+      if ok and supported then return copper end
+    end
+    return math.floor((copper + 50) / 100) * 100
+  end
   local function setPriceCopper(value)
     suppressPriceEdit = true
     if value == nil then
@@ -1104,7 +1113,7 @@ local function buildTab(panel, ui)
       priceManuallyEdited = true
       highlightPriceRow()
     end
-    if recalculateDeposit then recalculateDeposit() end
+    if updateSaleEstimates then updateSaleEstimates() end
   end
   goldInput:SetScript("OnTextChanged", onPriceChanged)
   silverInput:SetScript("OnTextChanged", onPriceChanged)
@@ -1113,9 +1122,9 @@ local function buildTab(panel, ui)
     { key = 1, label = "2h" }, { key = 2, label = "8h" }, { key = 3, label = "24h" },
   }, function(value)
     duration = value
-    if recalculateDeposit then recalculateDeposit() end
+    if updateSaleEstimates then updateSaleEstimates() end
   end)
-  durationSelect.frame:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -47)
+  durationSelect.frame:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -17)
   durationSelect:Select(duration)
   local postButton = ui.Button(quantityBox, "Post", 54, 24)
   postButton:SetPoint("TOPLEFT", quantityBox, "TOPLEFT", 4, -43)
@@ -1139,9 +1148,12 @@ local function buildTab(panel, ui)
   depositInfo:SetPoint("LEFT", durationSelect.frame, "RIGHT", 8, 0)
   depositInfo:SetPoint("RIGHT", quantityBox, "LEFT", -4, 0)
   depositInfo:SetJustifyH("LEFT")
+  local saleValueInfo = ui.Text(salesForm, "small", "text")
+  saleValueInfo:SetTextColor(1, 1, 1)
+  saleValueInfo:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -75)
   local postStatus = ui.Text(salesForm, "tiny", "muted")
-  postStatus:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -75)
-  postStatus:SetPoint("TOPRIGHT", salesForm, "TOPRIGHT", -4, -75)
+  postStatus:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -91)
+  postStatus:SetPoint("TOPRIGHT", salesForm, "TOPRIGHT", -4, -91)
   postStatus:SetJustifyH("LEFT")
   local salesLock = CreateFrame("Frame", nil, salesForm)
   salesLock:SetAllPoints(salesForm)
@@ -1274,7 +1286,7 @@ local function buildTab(panel, ui)
       local text = tostring(sellAll.checked and availableQuantity or manualQuantity(activeGroup))
       if quantityInput:GetText() ~= text then quantityInput:SetText(text) end
     end
-    if recalculateDeposit then recalculateDeposit() end
+    if updateSaleEstimates then updateSaleEstimates() end
   end
   sellAll = ui.Checkbox(quantityBox, "Sell all", function(checked)
     if checked then
@@ -1300,11 +1312,15 @@ local function buildTab(panel, ui)
     updateQuantity(availableQuantity)
   end)
 
-  recalculateDeposit = function()
+  updateSaleEstimates = function()
     local group = activeGroup
     local quantity = postingQuantity(availableQuantity)
+    local copper = readPriceCopper()
+    local net = group and quantity > 0 and copper and copper > 0
+      and netProceeds(postingUnitPrice(copper) * quantity)
+    saleValueInfo:SetText("Total: " .. (net and moneyWithCoins(net) or "—"))
     if not group or quantity < 1 then
-      depositInfo:SetText("deposit:: —")
+      depositInfo:SetText("deposit: —")
       return
     end
     local auctionHouse = C_AuctionHouse
@@ -1334,7 +1350,7 @@ local function buildTab(panel, ui)
         estimated = true
       end
     end
-    depositInfo:SetText("deposit:: " .. (deposit and ((estimated and "~" or "") .. formatCopper(deposit)) or "—"))
+    depositInfo:SetText("deposit: " .. (deposit and ((estimated and "~" or "") .. formatCopper(deposit)) or "—"))
   end
   local function updateSalesLock()
     salesLock:SetShown(not auctionHouseOpen)
@@ -1379,14 +1395,7 @@ local function buildTab(panel, ui)
       postStatus:SetText("Posting is unavailable on this client.")
       return
     end
-    local supportsCopper = false
-    if ah.SupportsCopperValues then
-      local supportsOk, supported = pcall(ah.SupportsCopperValues)
-      supportsCopper = supportsOk and supported or false
-    end
-    if not supportsCopper then
-      copper = math.floor((copper + 50) / 100) * 100
-    end
+    copper = postingUnitPrice(copper)
     local validOk, valid = pcall(ah.IsSellItemValid, location, true)
     if not validOk then postStatus:SetText("Could not check this item."); return end
     if not valid then postStatus:SetText("This item cannot be posted."); return end
@@ -1736,7 +1745,7 @@ local function buildTab(panel, ui)
       depthPane:Hide()
       updateQuantity(0)
       stockInfo:SetText("In your bags: 0 · Listed: 0")
-      depositInfo:SetText("deposit:: —")
+      depositInfo:SetText("deposit: —")
       bookIconFrame:Hide()
       bookSummary:Hide()
       bookHeader:Hide()
@@ -2164,9 +2173,9 @@ local function buildTab(panel, ui)
     footer.incoming:SetText(incoming > 0 and money(ui, incoming) or "")
     setColor(footer.net, "text")
     setColor(footer.incoming, "text")
-    metricValues[1]:SetText(headerMoney(onSale))
+    metricValues[1]:SetText(moneyWithCoins(onSale))
     metricValues[2]:SetText(tostring(auctionsCount))
-    metricValues[3]:SetText(headerMoney(incoming))
+    metricValues[3]:SetText(moneyWithCoins(incoming))
     metricValues[4]:SetText(tostring(soldAuctions))
     for i = 1, #metricValues do setColor(metricValues[i], "text") end
     content:SetHeight(math.max(1, y + footer:GetHeight()))
