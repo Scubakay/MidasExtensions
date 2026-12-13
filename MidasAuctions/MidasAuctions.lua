@@ -414,13 +414,6 @@ local function quoteStatus(quote)
   return quote.partial and "Partial results" or "Live"
 end
 
-local function suggestedPrice(quote)
-  local status = quoteStatus(quote)
-  if status == "Live" or (modernAH and status == "Partial results") then
-    return quote.competitor or quote.low
-  end
-end
-
 local function incompleteResults(check, key)
   if not check then return false end
   local ok, full = pcall(check, key)
@@ -1058,7 +1051,6 @@ local function buildTab(panel, ui)
   local duration = 2
   local updateSaleEstimates
   local depthRows = {}
-  local suppressPriceEdit, priceManuallyEdited = false, false
   local function readPriceCopper()
     local gold = tonumber(goldInput:GetText()) or 0
     local silver = tonumber(silverInput:GetText()) or 0
@@ -1079,9 +1071,6 @@ local function buildTab(panel, ui)
       if selected then matched = true end
     end
   end
-  local function priceHasFocus()
-    return goldInput:HasFocus() or silverInput:HasFocus() or copperInput:HasFocus()
-  end
   local function postingUnitPrice(copper)
     if not modernAH then return copper end
     local supportsCopper = C_AuctionHouse.SupportsCopperValues
@@ -1092,12 +1081,10 @@ local function buildTab(panel, ui)
     return math.floor((copper + 50) / 100) * 100
   end
   local function setPriceCopper(value)
-    suppressPriceEdit = true
     if value == nil then
       goldInput:SetText("")
       silverInput:SetText("")
       copperInput:SetText("")
-      suppressPriceEdit = false
       highlightPriceRow()
       return
     end
@@ -1105,14 +1092,10 @@ local function buildTab(panel, ui)
     goldInput:SetText(tostring(math.floor(value / 10000)))
     silverInput:SetText(tostring(math.floor(value / 100) % 100))
     copperInput:SetText(tostring(value % 100))
-    suppressPriceEdit = false
     highlightPriceRow()
   end
   local function onPriceChanged(_, userInput)
-    if userInput and not suppressPriceEdit then
-      priceManuallyEdited = true
-      highlightPriceRow()
-    end
+    if userInput then highlightPriceRow() end
     if updateSaleEstimates then updateSaleEstimates() end
   end
   goldInput:SetScript("OnTextChanged", onPriceChanged)
@@ -1365,19 +1348,11 @@ local function buildTab(panel, ui)
     local group = activeGroup
     if not group then postStatus:SetText("Select an item first."); return end
     if not auctionHouseOpen then postStatus:SetText("Open the Auction House to post."); return end
-    local quote = marketQuotes[groupMarketKey(group)]
-    if not priceManuallyEdited then
-      local suggested = suggestedPrice(quote)
-      if not suggested or suggested ~= readPriceCopper() then
-        setPriceCopper(suggested)
-        postStatus:SetText(suggested and "Market price changed. Review it and click again."
-          or "Wait for a fresh Auction House price or enter one manually.")
-        return
-      end
-    end
     local copper = readPriceCopper()
-    if not copper or copper <= 0 then postStatus:SetText("Enter a valid price above zero."); return end
-    if copper <= 0 then postStatus:SetText("Enter a unit price above zero."); return end
+    if not copper or copper <= 0 then
+      postStatus:SetText("Choose an offer-book price or enter a unit price above zero.")
+      return
+    end
     local location, stock = findBagStock(group)
     quantityInput:ClearFocus()
     updateQuantity(stock)
@@ -1459,7 +1434,6 @@ local function buildTab(panel, ui)
     row:SetHeight(24)
     row:RegisterForClicks("LeftButtonUp")
     row:SetScript("OnClick", function(self)
-      priceManuallyEdited = true
       setPriceCopper(self.unitPrice)
     end)
     local highlight = row:CreateTexture(nil, "HIGHLIGHT")
@@ -1515,8 +1489,11 @@ local function buildTab(panel, ui)
   local selectedMarketGroup
   local function selectItem(group)
     local changed = not selectedMarketGroup or selectedMarketGroup.key ~= group.key
+    local differentItem = groupPriceKey(selectedMarketGroup) ~= groupPriceKey(group)
+      and not matchesSelection(group, selectedMarketGroup)
     selectedMarketGroup = group
     refresh()
+    if differentItem then setPriceCopper(nil) end
     if changed and selectedMarketGroup then
       local searchKey = groupMarketKey(selectedMarketGroup)
       if searchKey then lastMarketQuery[searchKey] = nil end
@@ -1732,8 +1709,6 @@ local function buildTab(panel, ui)
       quantityInput:ClearFocus()
       activeGroup = group
       depthScroll:SetVerticalScroll(0)
-      priceManuallyEdited = false
-      setPriceCopper(nil)
     else
       activeGroup = group
     end
@@ -1758,10 +1733,6 @@ local function buildTab(panel, ui)
     local key = groupMarketKey(group)
     local quote = marketQuotes[key]
     local status = quoteStatus(quote)
-    if not priceManuallyEdited and not priceHasFocus() then
-      local suggested = suggestedPrice(quote)
-      if (suggested or 0) ~= readPriceCopper() then setPriceCopper(suggested) end
-    end
     local bagStock = group.qty
     if not bagStock then
       local _, stock = findBagStock(group)
