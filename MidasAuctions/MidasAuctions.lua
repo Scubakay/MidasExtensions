@@ -4,6 +4,7 @@ local ROW_HEIGHT = 24
 local GROUP_HEIGHT = 24
 local refreshTab
 local scanRevision = 0
+local bagRevision = 0
 local auctionGroups
 local modernAH = C_AuctionHouse ~= nil and C_AuctionHouse.ReplicateItems ~= nil
   and _G.QueryAuctionItems == nil
@@ -144,6 +145,7 @@ end
 auctionEvents:SetScript("OnEvent", function(_, event, ...)
   if event == "AUCTION_HOUSE_SHOW" then
     auctionHouseOpen = true
+    bagRevision = bagRevision + 1
     ownedQueryPending = true
     nextOwnedQuery = GetTime() + (modernAH and 1 or 0.1)
     marketQuotes, lastMarketQuery, marketRequest = {}, {}, nil
@@ -174,8 +176,12 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
   elseif event == "AUCTION_HOUSE_AUCTION_CREATED" or event == "AUCTION_CANCELED" then
     ownedQueryPending = true
   elseif event == "GET_ITEM_INFO_RECEIVED" then
+    bagRevision = bagRevision + 1
     if refreshTab then refreshTab() end
-  elseif event == "BAG_UPDATE_DELAYED" or event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then
+  elseif event == "BAG_UPDATE_DELAYED" then
+    bagRevision = bagRevision + 1
+    if refreshTab then refreshTab() end
+  elseif event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then
     if refreshTab then refreshTab() end
   elseif handleMarketEvent then
     handleMarketEvent(event, ...)
@@ -733,10 +739,25 @@ local function buildTab(panel, ui)
     else label:SetPoint("TOPRIGHT", header, "TOPRIGHT", h[2], -2) end
   end
 
+  local bagPanel = ui.Surface(leftPane, "bg1", "border")
+  bagPanel:SetPoint("BOTTOMLEFT", leftPane, "BOTTOMLEFT", 4, 0)
+  bagPanel:SetPoint("BOTTOMRIGHT", leftPane, "BOTTOMRIGHT", 0, 0)
+  bagPanel:SetHeight(108)
+  local bagTitle = ui.Text(bagPanel, "small", "text", "semi")
+  bagTitle:SetPoint("TOPLEFT", 7, -5)
+  bagTitle:SetText("Bags")
+  local bagViewport = CreateFrame("Frame", nil, bagPanel)
+  bagViewport:SetPoint("TOPLEFT", 6, -23)
+  bagViewport:SetPoint("BOTTOMRIGHT", bagPanel, "BOTTOMRIGHT", -4, 5)
+  local _, bagContent = ui.Scrollbar(bagViewport)
+  local bagEmpty = ui.Text(bagViewport, "small", "muted")
+  bagEmpty:SetPoint("CENTER")
+  bagEmpty:SetText("Your bags are empty")
+
   local scroll, content = ui.Scrollbar(leftPane)
   scroll:ClearAllPoints()
   scroll:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -3)
-  scroll:SetPoint("BOTTOMRIGHT", leftPane, "BOTTOMRIGHT", 0, 0)
+  scroll:SetPoint("BOTTOMRIGHT", bagPanel, "TOPRIGHT", 0, 6)
   local footer = CreateFrame("Frame", nil, content)
   footer:SetHeight(26)
   footer.rule = footer:CreateTexture(nil, "BORDER")
@@ -998,6 +1019,18 @@ local function buildTab(panel, ui)
       return count and { stackCount = count } or nil
     end
   end
+  local function bagSlots(bag)
+    return C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag)
+      or (GetContainerNumSlots and GetContainerNumSlots(bag)) or 0
+  end
+  local function bagItemID(bag, slot)
+    return C_Container and C_Container.GetContainerItemID and C_Container.GetContainerItemID(bag, slot)
+      or (GetContainerItemID and GetContainerItemID(bag, slot))
+  end
+  local function bagItemLink(bag, slot)
+    return C_Container and C_Container.GetContainerItemLink and C_Container.GetContainerItemLink(bag, slot)
+      or (GetContainerItemLink and GetContainerItemLink(bag, slot))
+  end
   local function findBagStock(group)
     if not (group and group.itemID and ItemLocation and ItemLocation.CreateFromBagAndSlot) then return nil end
     local targetPayload = itemLinkPayload(group.link)
@@ -1005,15 +1038,11 @@ local function buildTab(panel, ui)
     local exactLocation, exactCount
     local bagCount = tonumber(NUM_BAG_SLOTS) or 4
     for bag = 0, bagCount do
-      local slots = C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag)
-        or (GetContainerNumSlots and GetContainerNumSlots(bag)) or 0
-      for slot = 1, slots do
-        local itemID = C_Container and C_Container.GetContainerItemID and C_Container.GetContainerItemID(bag, slot)
-          or (GetContainerItemID and GetContainerItemID(bag, slot))
+      for slot = 1, bagSlots(bag) do
+        local itemID = bagItemID(bag, slot)
         if tonumber(itemID) == tonumber(group.itemID) then
           local location = ItemLocation:CreateFromBagAndSlot(bag, slot)
-          local link = C_Container and C_Container.GetContainerItemLink and C_Container.GetContainerItemLink(bag, slot)
-            or (GetContainerItemLink and GetContainerItemLink(bag, slot))
+          local link = bagItemLink(bag, slot)
           local info = bagContainerInfo(bag, slot)
           local quantity = info and tonumber(info.stackCount) or 1
           fallback, fallbackMatches = fallback or location, fallbackMatches + 1
@@ -1030,6 +1059,40 @@ local function buildTab(panel, ui)
     if fallbackMatches == 1 then
       local info = bagContainerInfo(fallback:GetBagAndSlot())
       return fallback, info and tonumber(info.stackCount) or 1
+    end
+  end
+  local bagItems, bagItemsByKey, displayedBagRevision = {}, {}
+  local function refreshBagItems()
+    if displayedBagRevision == bagRevision then return end
+    displayedBagRevision = bagRevision
+    bagItems, bagItemsByKey = {}, {}
+    local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
+    for bag = 0, tonumber(NUM_BAG_SLOTS) or 4 do
+      for slot = 1, bagSlots(bag) do
+        local itemID = bagItemID(bag, slot)
+        if itemID then
+          local link = bagItemLink(bag, slot)
+          local key = "bag:" .. tostring(itemLinkPayload(link) or itemID)
+          local item = bagItemsByKey[key]
+          if not item then
+            local name = (link and link:match("|h%[(.-)%]|h")) or (getItemInfo and getItemInfo(itemID))
+            item = { key = key, itemID = itemID, link = link, marketKey = link or itemID,
+              name = name or ("Item " .. itemID), qty = 0, auctions = {} }
+            if modernAH then
+              if C_AuctionHouse.GetItemKeyFromItem and ItemLocation and ItemLocation.CreateFromBagAndSlot then
+                local location = ItemLocation:CreateFromBagAndSlot(bag, slot)
+                local ok, auctionKey = pcall(C_AuctionHouse.GetItemKeyFromItem, location)
+                if ok and auctionKey and auctionKey.itemID == itemID then item.auctionItemKey = auctionKey end
+              end
+              item.auctionItemKey = knownAuctionItemKey(item, {})
+            end
+            bagItems[#bagItems + 1] = item
+            bagItemsByKey[key] = item
+          end
+          local info = bagContainerInfo(bag, slot)
+          item.qty = item.qty + (info and tonumber(info.stackCount) or 1)
+        end
+      end
     end
   end
   local function manualQuantity(group)
@@ -1244,6 +1307,61 @@ local function buildTab(panel, ui)
   local selectedKey
   local refresh
   local selectedMarketGroup
+  local function selectItem(key)
+    local changed = selectedKey ~= key
+    selectedKey = key
+    refresh()
+    if changed and selectedMarketGroup then
+      local searchKey = groupMarketKey(selectedMarketGroup)
+      if searchKey then lastMarketQuery[searchKey] = nil end
+      if updateMarket then updateMarket() end
+    end
+  end
+  local bagButtons = {}
+  local gridRevision, gridColumns, gridSelection
+  local function layoutBagGrid()
+    local size, step = 32, 38
+    local columns = math.max(1, math.floor((bagViewport:GetWidth() - 14 + step - size) / step))
+    if gridRevision == displayedBagRevision and gridColumns == columns and gridSelection == selectedKey then return end
+    gridRevision, gridColumns, gridSelection = displayedBagRevision, columns, selectedKey
+    for i, item in ipairs(bagItems) do
+      local button = bagButtons[i]
+      if not button then
+        button = CreateFrame("Button", nil, bagContent)
+        button:SetSize(size, size)
+        button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+        button.selection = button:CreateTexture(nil, "BACKGROUND")
+        button.selection:SetAllPoints()
+        button.selection:SetColorTexture(palette.accent[1], palette.accent[2], palette.accent[3], 1)
+        button.icon = button:CreateTexture(nil, "ARTWORK")
+        button.icon:SetPoint("TOPLEFT", 2, -2)
+        button.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+        button.count = ui.Text(button, "small", "text", "semi")
+        button.count:SetPoint("BOTTOMRIGHT", -2, 1)
+        button:SetScript("OnEnter", function(self)
+          ui.ShowItemTip(self, self.item.link or self.item.itemID)
+        end)
+        button:SetScript("OnLeave", function() ui.HideTip() end)
+        button:SetScript("OnClick", function(self) selectItem(self.item.key) end)
+        bagButtons[i] = button
+      end
+      button.item = item
+      local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(item.itemID))
+        or (GetItemIcon and GetItemIcon(item.itemID)) or "Interface\\Icons\\INV_Misc_QuestionMark"
+      button.icon:SetTexture(icon)
+      button.selection:SetShown(selectedKey == item.key)
+      button.count:SetText(item.qty > 1 and tostring(item.qty) or "")
+      button:ClearAllPoints()
+      local index = i - 1
+      button:SetPoint("TOPLEFT", bagContent, "TOPLEFT", (index % columns) * step,
+        -math.floor(index / columns) * step)
+      button:Show()
+    end
+    for i = #bagItems + 1, #bagButtons do bagButtons[i]:Hide() end
+    bagEmpty:SetShown(#bagItems == 0)
+    bagContent:SetHeight(math.max(1, math.ceil(#bagItems / columns) * step))
+  end
+  bagViewport:HookScript("OnSizeChanged", layoutBagGrid)
   local nextStatusRefresh = 0
   local selectedCharacters
   local filterButton = ui.Button(leftPane, "Characters: All", 140, 24)
@@ -1377,7 +1495,11 @@ local function buildTab(panel, ui)
       local suggested = suggestedPrice(quote)
       if (suggested or 0) ~= readPriceCopper() then setPriceCopper(suggested) end
     end
-    local _, bagStock = findBagStock(group)
+    local bagStock = group.qty
+    if not bagStock then
+      local _, stock = findBagStock(group)
+      bagStock = stock
+    end
     if sellAll.checked then
       local quantity = tostring(bagStock or 0)
       if quantityInput:GetText() ~= quantity then quantityInput:SetText(quantity) end
@@ -1522,16 +1644,7 @@ local function buildTab(panel, ui)
     end)
     row:SetScript("OnLeave", function() ui.HideTip() end)
     row:SetScript("OnClick", function(self, button)
-      if self.groupKey then
-        local changed = selectedKey ~= self.groupKey
-        selectedKey = self.groupKey
-        refresh()
-        if changed and selectedMarketGroup then
-          local key = groupMarketKey(selectedMarketGroup)
-          if key then lastMarketQuery[key] = nil end
-          if updateMarket then updateMarket() end
-        end
-      end
+      if self.groupKey then selectItem(self.groupKey) end
       if button == "RightButton" and (self.itemID or self.link) then
         ui.ItemMenu(self.itemID or self.link)
       end
@@ -1542,6 +1655,7 @@ local function buildTab(panel, ui)
   end
 
   refresh = function()
+    refreshBagItems()
     local onlyCharacter = rebuildFilter()
     local groups = auctionGroups
     if not groups then
@@ -1590,16 +1704,30 @@ local function buildTab(panel, ui)
       end)
       auctionGroups = groups
     end
-    local selectedGroup
-    for _, group in ipairs(groups) do
-      if group.key == selectedKey then selectedGroup = group; break end
+    local characterKey = currentCharacter()
+    local selectedGroup = bagItemsByKey[selectedKey]
+    if not selectedGroup then
+      for _, group in ipairs(groups) do
+        if group.key == selectedKey then selectedGroup = group; break end
+      end
     end
     if not selectedGroup then
-      selectedGroup = groups[1]
+      selectedGroup = groups[1] or bagItems[1]
       selectedKey = selectedGroup and selectedGroup.key or nil
     end
+    local bagItem = bagItemsByKey[selectedKey]
+    if bagItem then
+      local snapshot = MidasAuctionsDB and MidasAuctionsDB.characters and MidasAuctionsDB.characters[characterKey]
+      local payload = itemLinkPayload(bagItem.link)
+      bagItem.auctions = {}
+      for _, auction in ipairs(snapshot and snapshot.auctions or {}) do
+        if auction.itemID == bagItem.itemID and (not payload or itemLinkPayload(auction.link) == payload) then
+          bagItem.auctions[#bagItem.auctions + 1] = auction
+        end
+      end
+    end
     selectedMarketGroup = selectedGroup
-    local characterKey = currentCharacter()
+    layoutBagGrid()
     local getItemCount = (C_Item and C_Item.GetItemCount) or _G.GetItemCount
     local onSale, incoming, totalNet, auctionsCount, soldAuctions = 0, 0, 0, 0, 0
     local rowIndex, y = 0, 0

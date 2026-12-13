@@ -17,6 +17,8 @@ The tab uses `MidasAPI.RegisterModule` (module API v4) and `MidasAPI.UI` for its
 
 The auctions table's **Stock** column shows the current character's bag count followed by the personal bank count, for example `20 (Bank: 100)`. Other characters' rows show a dash.
 
+The **Bags** panel below the table shows the current character's items and combines matching stacks into one icon. Select an icon or an auction row to open the item's offer book and selling form. This also lets you post an item directly from your bags when it has no active auctions.
+
 Above the selling form, the selected item shows its bag and listed counts, Midas current and fair prices, sell odds at fair, and crafting costs and returns where available. The one-week chart plots daily scan lows, the current fair-price reference, and scanned quantities. Hover the item icon to see its full tooltip.
 
 The deposit appears beside the duration selector and updates with the selected quantity and duration. On WoW Forever, a tilde marks an estimate based on vendor value when the client cannot quote a deposit.
