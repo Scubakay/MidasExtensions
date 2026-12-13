@@ -1057,6 +1057,7 @@ local function buildTab(panel, ui)
   quantityInput:SetNumeric(true)
   local duration = 2
   local recalculateDeposit
+  local depthRows = {}
   local suppressPriceEdit, priceManuallyEdited = false, false
   local function readPriceCopper()
     local gold = tonumber(goldInput:GetText()) or 0
@@ -1069,6 +1070,15 @@ local function buildTab(panel, ui)
     end
     return gold * 10000 + silver * 100 + copper
   end
+  local function highlightPriceRow()
+    local price = readPriceCopper()
+    local matched = false
+    for _, row in ipairs(depthRows) do
+      local selected = not matched and row:IsShown() and row.unitPrice == price
+      row.selection:SetShown(selected)
+      if selected then matched = true end
+    end
+  end
   local function priceHasFocus()
     return goldInput:HasFocus() or silverInput:HasFocus() or copperInput:HasFocus()
   end
@@ -1079,6 +1089,7 @@ local function buildTab(panel, ui)
       silverInput:SetText("")
       copperInput:SetText("")
       suppressPriceEdit = false
+      highlightPriceRow()
       return
     end
     value = math.max(0, math.floor(tonumber(value) or 0))
@@ -1086,9 +1097,13 @@ local function buildTab(panel, ui)
     silverInput:SetText(tostring(math.floor(value / 100) % 100))
     copperInput:SetText(tostring(value % 100))
     suppressPriceEdit = false
+    highlightPriceRow()
   end
   local function onPriceChanged(_, userInput)
-    if userInput and not suppressPriceEdit then priceManuallyEdited = true end
+    if userInput and not suppressPriceEdit then
+      priceManuallyEdited = true
+      highlightPriceRow()
+    end
     if recalculateDeposit then recalculateDeposit() end
   end
   goldInput:SetScript("OnTextChanged", onPriceChanged)
@@ -1430,10 +1445,21 @@ local function buildTab(panel, ui)
   depthPane:SetPoint("TOPLEFT", bookDivider, "BOTTOMLEFT", 0, -1)
   depthPane:SetPoint("BOTTOMRIGHT", stockInfo, "TOPRIGHT", 2, 8)
   local depthScroll, depthContent = ui.Scrollbar(depthPane)
-  local depthRows = {}
   local function makeDepthRow(index)
-    local row = CreateFrame("Frame", nil, depthContent)
+    local row = CreateFrame("Button", nil, depthContent)
     row:SetHeight(24)
+    row:RegisterForClicks("LeftButtonUp")
+    row:SetScript("OnClick", function(self)
+      priceManuallyEdited = true
+      setPriceCopper(self.unitPrice)
+    end)
+    local highlight = row:CreateTexture(nil, "HIGHLIGHT")
+    highlight:SetAllPoints()
+    highlight:SetColorTexture(1, 1, 1, 0.08)
+    row.selection = row:CreateTexture(nil, "BACKGROUND", nil, 1)
+    row.selection:SetAllPoints()
+    row.selection:SetColorTexture(1, 0.78, 0.16, 0.28)
+    row.selection:Hide()
     row.stripe = row:CreateTexture(nil, "BACKGROUND", nil, -1)
     row.stripe:SetAllPoints()
     row.stripe:SetColorTexture(1, 1, 1, 0.025)
@@ -1785,6 +1811,7 @@ local function buildTab(panel, ui)
     local scale = math.max(0, bookHost:GetWidth() - 22) / quote.units
     for i, entry in ipairs(displayRows) do
       local row = depthRows[i] or makeDepthRow(i)
+      row.unitPrice = entry.price
       row.stripe:SetShown(entry.priceIndex % 2 == 0)
       row:ClearAllPoints()
       row:SetPoint("TOPLEFT", depthContent, "TOPLEFT", 0, -((i - 1) * 24))
@@ -1814,6 +1841,7 @@ local function buildTab(panel, ui)
       end
       row:Show()
     end
+    highlightPriceRow()
   end
 
   local expandedAuctions = {}

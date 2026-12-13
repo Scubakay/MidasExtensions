@@ -39,7 +39,7 @@ The table, offer book and suggested posting price use the same search results. T
 
 Open the Auction House once on each character to refresh older saved listings with the exact item key used by the modern search API. Other characters' owned counts and sale status still come from their last saved snapshots.
 
-The scrollable offer book shows the cheapest 20 unit prices. Each of your listings appears on its own green **Yours** row. At each price, modern results are ordered by descending auction ID so newer listings appear above older ones. Competing listings are grouped between your rows. The colored part of each bar represents that row's units, and the gray part represents supply in earlier rows. Results without individual auction IDs, including legacy browse results, show **Age unknown**.
+The scrollable offer book shows the cheapest 20 unit prices. Click any row to copy its unit price into the selling form. Market refreshes preserve the price you picked for the selected item. Each of your listings appears on its own green **Yours** row. At each price, modern results are ordered by descending auction ID so newer listings appear above older ones. Competing listings are grouped between your rows. The colored part of each bar represents that row's units, and the gray part represents supply in earlier rows. Results without individual auction IDs, including legacy browse results, show **Age unknown**.
 
 ## Project layout
 
