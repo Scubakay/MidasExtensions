@@ -3,10 +3,14 @@ local MODULE_NAME = "Auctions"
 local ROW_HEIGHT = 24
 local GROUP_HEIGHT = 24
 local refreshTab
+local scanRevision = 0
 local auctionGroups
 local modernAH = C_AuctionHouse ~= nil and C_AuctionHouse.ReplicateItems ~= nil
   and _G.QueryAuctionItems == nil
   and not (IsUsingLegacyAuctionClient and IsUsingLegacyAuctionClient())
+local interfaceVersion = GetBuildInfo and select(4, GetBuildInfo()) or 0
+local foreverClient = interfaceVersion >= 16000 and interfaceVersion < 17000
+local foreverDepositRates = { 5, 20, 60 }
 local auctionHouseOpen = false
 local auctionCut = 0.05
 local captureAuctions
@@ -25,10 +29,12 @@ local SELECTED_REFRESH_INTERVAL = 5
 local MARKET_REFRESH_INTERVAL = 15
 local MARKET_STALE_AFTER = 20
 
-local function isMidasScanning()
+local function searchConflictsWithMidasScan()
   local api = _G.MidasAPI
   local scan = api and api.Has and api.Has("scan.state") and api.GetScanState and api.GetScanState()
-  return scan and scan.active
+  -- Modern full scans use a separate snapshot. Quick and price scans use
+  -- search buffers, as do full scans on the legacy Auction House.
+  return scan and scan.active and (not modernAH or scan.kind ~= "full")
 end
 
 local function isNeutralAuctionHouse()
@@ -90,7 +96,7 @@ local function modernPriceTotal(item, amount, quantity)
 end
 
 local function requestAuctions()
-  if not auctionHouseOpen or marketRequest or GetTime() < nextOwnedQuery or isMidasScanning() then return end
+  if not auctionHouseOpen or marketRequest or GetTime() < nextOwnedQuery then return end
   if modernAH then
     if not C_AuctionHouse.QueryOwnedAuctions then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady
@@ -99,6 +105,7 @@ local function requestAuctions()
     ownedQueryPending = false
     pcall(C_AuctionHouse.QueryOwnedAuctions, {})
   elseif type(GetOwnerAuctionItems) == "function" then
+    if searchConflictsWithMidasScan() then return end
     nextOwnedQuery = GetTime() + OWNED_REFRESH_INTERVAL
     ownedQueryPending = false
     GetOwnerAuctionItems()
@@ -117,6 +124,7 @@ safeRegister("AUCTION_HOUSE_CLOSED")
 local ownedUpdateEvent = modernAH and "OWNED_AUCTIONS_UPDATED" or "AUCTION_OWNED_LIST_UPDATE"
 safeRegister(ownedUpdateEvent)
 safeRegister("GET_ITEM_INFO_RECEIVED")
+safeRegister("BAG_UPDATE_DELAYED")
 if modernAH then
   safeRegister("ITEM_SEARCH_RESULTS_UPDATED")
   safeRegister("ITEM_SEARCH_RESULTS_ADDED")
@@ -162,6 +170,8 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     ownedQueryPending = true
   elseif event == "GET_ITEM_INFO_RECEIVED" then
     if refreshTab then refreshTab() end
+  elseif event == "BAG_UPDATE_DELAYED" then
+    if auctionHouseOpen and refreshTab then refreshTab() end
   elseif handleMarketEvent then
     handleMarketEvent(event, ...)
   end
@@ -488,7 +498,6 @@ auctionEvents:SetScript("OnUpdate", function(self, elapsed)
     lastMarketQuery[marketRequest.key] = GetTime()
     marketRequest = nil
   end
-  if isMidasScanning() then return end
   if ownedQueryPending then requestAuctions() end
   if updateMarket then updateMarket() end
 end)
@@ -500,6 +509,130 @@ if not modernAH and hooksecurefunc and type(QueryAuctionItems) == "function" the
       nextMarketQuery = GetTime() + 5
     end
   end)
+end
+
+local function colorText(color, text)
+  return string.format("|cff%02x%02x%02x%s|r",
+    math.floor(color[1] * 255 + 0.5), math.floor(color[2] * 255 + 0.5),
+    math.floor(color[3] * 255 + 0.5), text)
+end
+
+local function makePriceChart(parent, ui, palette)
+  local chart = ui.Surface(parent, "bg1", "border")
+  chart:SetHeight(76)
+  local title = ui.Text(chart, "small", "muted", "semi")
+  title:SetPoint("TOPLEFT", 6, -4)
+  title:SetText("MIDAS · 1W   " .. colorText(palette.teal, "Daily low")
+    .. "   " .. colorText(palette.purple, "Fair"))
+  local high = ui.Text(chart, "small", "muted")
+  high:SetPoint("TOPLEFT", chart, "TOPRIGHT", -67, -16)
+  local low = ui.Text(chart, "small", "muted")
+  low:SetPoint("BOTTOMLEFT", chart, "BOTTOMRIGHT", -67, 14)
+  local firstDate = ui.Text(chart, "small", "muted")
+  firstDate:SetPoint("BOTTOMLEFT", 6, 2)
+  local lastDate = ui.Text(chart, "small", "muted")
+  lastDate:SetPoint("BOTTOMRIGHT", chart, "BOTTOMRIGHT", -72, 2)
+  local empty = ui.Text(chart, "small", "muted")
+  empty:SetPoint("CENTER")
+  empty:SetText("No Midas scan history for this item")
+
+  local bars, lines = {}, {}
+  for i = 1, 7 do
+    bars[i] = chart:CreateTexture(nil, "ARTWORK")
+    bars[i]:SetColorTexture(0.55, 0.58, 0.63, 0.25)
+    if i < 7 then
+      lines[i] = chart:CreateLine(nil, "OVERLAY", nil, 1)
+      lines[i]:SetColorTexture(palette.teal[1], palette.teal[2], palette.teal[3], 1)
+      lines[i]:SetThickness(2)
+    end
+  end
+  local fairLine = chart:CreateLine(nil, "OVERLAY")
+  fairLine:SetColorTexture(palette.purple[1], palette.purple[2], palette.purple[3], 1)
+  fairLine:SetThickness(1)
+  local point = chart:CreateTexture(nil, "OVERLAY", nil, 2)
+  point:SetColorTexture(palette.teal[1], palette.teal[2], palette.teal[3], 1)
+  point:SetSize(4, 4)
+
+  local item, revision, fair, samples
+  local function draw()
+    for _, bar in ipairs(bars) do bar:Hide() end
+    for _, line in ipairs(lines) do line:Hide() end
+    fairLine:Hide()
+    point:Hide()
+    local count = samples and #samples or 0
+    empty:SetShown(count == 0)
+    high:SetShown(count > 0)
+    low:SetShown(count > 0)
+    firstDate:SetShown(count > 0)
+    lastDate:SetShown(count > 1)
+    if count == 0 then return end
+
+    local latest = samples[count]
+    local minPrice, maxPrice, maxQty = fair or latest.low, fair or latest.low, 1
+    for _, sample in ipairs(samples) do
+      minPrice = math.min(minPrice, sample.low)
+      maxPrice = math.max(maxPrice, sample.low)
+      maxQty = math.max(maxQty, sample.qty or 0)
+    end
+    local function y(price)
+      if maxPrice == minPrice then return 36 end
+      return 16 + 40 * (price - minPrice) / (maxPrice - minPrice)
+    end
+    high:SetText(formatCopper(maxPrice))
+    low:SetText(formatCopper(minPrice))
+    firstDate:SetText(date("%b %d", latest.time - 6 * 86400))
+    lastDate:SetText(date("%b %d", latest.time))
+    local left, width = 8, math.max(1, chart:GetWidth() - 84)
+    local previousX, previousY
+    for i, sample in ipairs(samples) do
+      local x = left + width * (1 - (latest.day - sample.day) / 6)
+      local priceY = y(sample.low)
+      local qty = sample.qty or 0
+      if qty > 0 then
+        local bar = bars[i]
+        bar:ClearAllPoints()
+        bar:SetPoint("BOTTOM", chart, "BOTTOMLEFT", x, 14)
+        bar:SetSize(math.min(14, width / 8), 24 * qty / maxQty)
+        bar:Show()
+      end
+      if previousX then
+        local line = lines[i - 1]
+        line:SetStartPoint("BOTTOMLEFT", chart, previousX, previousY)
+        line:SetEndPoint("BOTTOMLEFT", chart, x, priceY)
+        line:Show()
+      end
+      previousX, previousY = x, priceY
+    end
+    if fair then
+      fairLine:SetStartPoint("BOTTOMLEFT", chart, left, y(fair))
+      fairLine:SetEndPoint("BOTTOMLEFT", chart, left + width, y(fair))
+      fairLine:Show()
+    end
+    point:ClearAllPoints()
+    point:SetPoint("CENTER", chart, "BOTTOMLEFT", previousX, previousY)
+    point:Show()
+  end
+  chart:HookScript("OnSizeChanged", draw)
+  return chart, function(nextItem, nextFair)
+    if item ~= nextItem or revision ~= scanRevision then
+      item, revision = nextItem, scanRevision
+      local history = item and MidasAPI.Has("history") and MidasAPI.GetHistory(item, 7) or {}
+      samples = {}
+      local latest = history[#history]
+      if latest then
+        for i = math.max(1, #history - 6), #history do
+          local sample = history[i]
+          if sample.day >= latest.day - 6 and sample.low > 0 then
+            samples[#samples + 1] = sample
+          end
+        end
+      end
+    elseif fair == nextFair then
+      return
+    end
+    fair = nextFair
+    draw()
+  end
 end
 
 local function buildTab(panel, ui)
@@ -617,18 +750,95 @@ local function buildTab(panel, ui)
   bookTitle:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -4)
   bookTitle:SetJustifyH("LEFT")
   bookTitle:Hide()
-  local bookIcon = bookHost:CreateTexture(nil, "ARTWORK")
-  bookIcon:SetSize(36, 36)
-  bookIcon:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 2, -3)
-  bookIcon:Hide()
   local activeGroup
+  local bookIconFrame = CreateFrame("Frame", nil, bookHost)
+  bookIconFrame:SetSize(36, 36)
+  bookIconFrame:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 2, -3)
+  bookIconFrame:EnableMouse(true)
+  bookIconFrame:SetScript("OnEnter", function(self)
+    if activeGroup and (activeGroup.link or activeGroup.itemID) then
+      ui.ShowItemTip(self, activeGroup.link or activeGroup.itemID)
+    end
+  end)
+  bookIconFrame:SetScript("OnLeave", function() ui.HideTip() end)
+  local bookIcon = bookIconFrame:CreateTexture(nil, "ARTWORK")
+  bookIcon:SetAllPoints()
+  bookIconFrame:Hide()
+
+  local palette = ui.Colors()
+  local priceSummary = CreateFrame("Frame", nil, bookHost)
+  priceSummary:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -44)
+  priceSummary:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -44)
+  priceSummary:SetHeight(34)
+  local function pricePair(y)
+    local left = ui.Text(priceSummary, 12, "sub")
+    left:SetPoint("TOPLEFT", 0, y)
+    left:SetPoint("TOPRIGHT", priceSummary, "TOP", -4, y)
+    left:SetJustifyH("LEFT")
+    left:SetWordWrap(false)
+    local right = ui.Text(priceSummary, 12, "sub")
+    right:SetPoint("TOPLEFT", priceSummary, "TOP", 4, y)
+    right:SetPoint("TOPRIGHT", 0, y)
+    right:SetJustifyH("RIGHT")
+    right:SetWordWrap(false)
+    return left, right
+  end
+  local currentPrice, fairPrice = pricePair(0)
+  local currentCraft, fairCraft = pricePair(-17)
+  local priceChart, updatePriceChart = makePriceChart(bookHost, ui, palette)
+  priceChart:SetPoint("TOPLEFT", priceSummary, "BOTTOMLEFT", -4, -3)
+  priceChart:SetPoint("TOPRIGHT", priceSummary, "BOTTOMRIGHT", 4, -3)
+  local stockInfo = ui.Text(bookHost, "small", "muted")
+  stockInfo:SetPoint("TOPLEFT", priceChart, "BOTTOMLEFT", 4, -7)
+  stockInfo:SetPoint("TOPRIGHT", priceChart, "BOTTOMRIGHT", -4, -7)
+  stockInfo:SetJustifyH("LEFT")
+
+  local function refreshScanPrices(group)
+    local item = group and (group.link or group.itemID)
+    priceSummary:SetShown(item ~= nil)
+    priceChart:SetShown(item ~= nil)
+    if not item then return end
+    local market = MidasAPI.Has("prices") and MidasAPI.GetMarketInfo(item) or {}
+    local craft = MidasAPI.Has("craftcost") and MidasAPI.GetCraftCost(item)
+    local function priceText(price)
+      return price and formatCopper(price) or "—"
+    end
+    local lastScanDay = MidasAPI.Has("prices") and MidasAPI.GetLastScanDay()
+    local live = MidasAPI.Has("live") and MidasAPI.GetLivePrice(item)
+    local seenDay = live and live.day or market.lastDay
+    local stale = seenDay and lastScanDay and seenDay < lastScanDay
+    local delta = not stale and market.delta
+    -- Match the 15% price signal in the Midas item tooltip.
+    local signal = palette.sub
+    if delta and delta <= -0.15 then signal = palette.green end
+    if delta and delta >= 0.15 then signal = palette.red end
+    local change = delta and string.format(" (%+.0f%%)", delta * 100) or ""
+    currentPrice:SetText(colorText(signal, (stale and "Last " or "Current ")
+      .. priceText(market.current) .. change))
+    local odds = market.oddsAtFair and string.format(" (~%.0f%%)", market.oddsAtFair * 100) or ""
+    fairPrice:SetText("Fair " .. colorText(palette.teal, priceText(market.fair)) .. odds)
+    local function craftText(cost, sale, color)
+      local amount = colorText(color, priceText(cost))
+      if not cost or cost <= 0 or not sale then return amount end
+      local margin = netProceeds(sale) / cost - 1
+      return amount .. " " .. colorText(margin >= 0 and palette.green or palette.red,
+        string.format("%+.0f%%", margin * 100))
+    end
+    currentCraft:SetText("Craft " .. craftText(craft and craft.now, market.current, palette.teal))
+    fairCraft:SetText("Craft fair " .. craftText(craft and craft.fair, market.fair, palette.purple))
+    updatePriceChart(item, market.fair)
+  end
   local function groupPriceKey(group)
     return tostring(group and (group.marketKey or group.itemID or group.name) or "")
   end
+  local salesForm = ui.Surface(bookHost, "bg1", "border")
+  salesForm:SetPoint("TOPLEFT", stockInfo, "BOTTOMLEFT", -4, -9)
+  salesForm:SetPoint("TOPRIGHT", stockInfo, "BOTTOMRIGHT", 4, -9)
+  salesForm:SetHeight(99)
   local function makeEntry(width, x, iconInset)
-    local field = ui.Surface(bookHost, "bg1", "border")
+    local field = ui.Surface(salesForm, "bg1", "border")
     field:SetSize(width, 24)
-    if x then field:SetPoint("TOPLEFT", bookHost, "TOPLEFT", x, -54) end
+    if x then field:SetPoint("TOPLEFT", salesForm, "TOPLEFT", x, -17) end
     local edit = CreateFrame("EditBox", nil, field)
     edit:SetAllPoints(field)
     edit:SetAutoFocus(false)
@@ -648,12 +858,15 @@ local function buildTab(panel, ui)
   local goldInput, goldField = makeEntry(70, 4, 22)
   local silverInput, silverField = makeEntry(44, 80, 22)
   local copperInput, copperField = makeEntry(44, 130, 22)
+  local quantityBox = CreateFrame("Frame", nil, salesForm)
+  quantityBox:SetPoint("TOPRIGHT", salesForm, "TOPRIGHT", 0, -2)
+  quantityBox:SetSize(134, 69)
   local quantityInput, quantityField = makeEntry(52)
-  quantityField:ClearAllPoints()
-  quantityField:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -54)
-  local quantityLabel = ui.Text(bookHost, "tiny", "muted", "semi")
+  quantityField:SetParent(quantityBox)
+  quantityField:SetPoint("TOPLEFT", quantityBox, "TOPLEFT", 4, -15)
+  local quantityLabel = ui.Text(quantityBox, "tiny", "muted", "semi")
   quantityLabel:SetText("Quantity")
-  quantityLabel:SetPoint("TOPRIGHT", quantityField, "TOPRIGHT", 0, 12)
+  quantityLabel:SetPoint("TOPLEFT", quantityField, "TOPLEFT", 0, 12)
   coinIcon("Interface\\MoneyFrame\\UI-GoldIcon", goldField)
   coinIcon("Interface\\MoneyFrame\\UI-SilverIcon", silverField)
   coinIcon("Interface\\MoneyFrame\\UI-CopperIcon", copperField)
@@ -714,18 +927,16 @@ local function buildTab(panel, ui)
     end
     if recalculateDeposit then recalculateDeposit() end
   end)
-  local durationSelect = ui.Segment(bookHost, {
+  local durationSelect = ui.Segment(salesForm, {
     { key = 1, label = "2h" }, { key = 2, label = "8h" }, { key = 3, label = "24h" },
   }, function(value)
     duration = value
     if recalculateDeposit then recalculateDeposit() end
   end)
-  durationSelect.frame:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -84)
+  durationSelect.frame:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -47)
   durationSelect:Select(duration)
-  local postButton = ui.Button(bookHost, "Post", 54, 24)
-  postButton:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -78, -82)
-  local sellAllButton = ui.Button(bookHost, "Sell all", 68, 24)
-  sellAllButton:SetPoint("LEFT", postButton, "RIGHT", 4, 0)
+  local postButton = ui.Button(quantityBox, "Post", 54, 24)
+  postButton:SetPoint("TOPLEFT", quantityBox, "TOPLEFT", 4, -43)
   local function addButtonBorder(button, red, green, blue)
     local function edge(point, relativePoint, otherPoint, otherRelativePoint, size, vertical)
       local texture = button:CreateTexture(nil, "OVERLAY", nil, 7)
@@ -740,33 +951,17 @@ local function buildTab(panel, ui)
     edge("TOPRIGHT", "TOPRIGHT", "BOTTOMRIGHT", "BOTTOMRIGHT", 2, true)
   end
   addButtonBorder(postButton, 1, 0.78, 0.16)
-  addButtonBorder(sellAllButton, 1, 0.42, 0.12)
-  local stockInfo = ui.Text(bookHost, "tiny", "muted")
-  stockInfo:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -108)
-  stockInfo:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -108)
-  stockInfo:SetJustifyH("LEFT")
-  local depositInfo = ui.Text(bookHost, "tiny", "muted")
-  depositInfo:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -122)
-  depositInfo:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -122)
+  local depositInfo = ui.Text(salesForm, "tiny", "muted")
+  depositInfo:SetPoint("LEFT", durationSelect.frame, "RIGHT", 8, 0)
+  depositInfo:SetPoint("RIGHT", quantityBox, "LEFT", -4, 0)
   depositInfo:SetJustifyH("LEFT")
-  local postStatus = ui.Text(bookHost, "tiny", "muted")
-  postStatus:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -136)
-  postStatus:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -136)
+  local postStatus = ui.Text(salesForm, "tiny", "muted")
+  postStatus:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -75)
+  postStatus:SetPoint("TOPRIGHT", salesForm, "TOPRIGHT", -4, -75)
   postStatus:SetJustifyH("LEFT")
-  local salesTopRule = bookHost:CreateTexture(nil, "BORDER")
-  salesTopRule:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 0, -37)
-  salesTopRule:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", 0, -37)
-  salesTopRule:SetHeight(1)
-  salesTopRule:SetColorTexture(1, 1, 1, 0.14)
-  local salesBottomRule = bookHost:CreateTexture(nil, "BORDER")
-  salesBottomRule:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 0, -152)
-  salesBottomRule:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", 0, -152)
-  salesBottomRule:SetHeight(1)
-  salesBottomRule:SetColorTexture(1, 1, 1, 0.14)
-  local salesLock = CreateFrame("Frame", nil, bookHost)
-  salesLock:SetPoint("TOPLEFT", salesTopRule, "BOTTOMLEFT", 0, 0)
-  salesLock:SetPoint("BOTTOMRIGHT", salesBottomRule, "TOPRIGHT", 0, 0)
-  salesLock:SetFrameLevel(bookHost:GetFrameLevel() + 10)
+  local salesLock = CreateFrame("Frame", nil, salesForm)
+  salesLock:SetAllPoints(salesForm)
+  salesLock:SetFrameLevel(salesForm:GetFrameLevel() + 10)
   salesLock:EnableMouse(true)
   salesLock:SetScript("OnMouseDown", function() end)
   salesLock:SetScript("OnMouseUp", function() end)
@@ -820,38 +1015,60 @@ local function buildTab(panel, ui)
       return fallback, info and tonumber(info.stackCount) or 1
     end
   end
+  local function manualQuantity(group)
+    if group and MidasAuctionsDB and type(MidasAuctionsDB.itemQuantities) == "table" then
+      return MidasAuctionsDB.itemQuantities[groupPriceKey(group)] or 1
+    end
+    return 1
+  end
+  local sellAll = ui.Checkbox(quantityBox, "Sell all", function(checked)
+    if checked then
+      quantityInput:ClearFocus()
+      quantityInput:Disable()
+      local _, stock = findBagStock(activeGroup)
+      quantityInput:SetText(tostring(stock or 0))
+    else
+      quantityInput:Enable()
+      quantityInput:SetText(tostring(manualQuantity(activeGroup)))
+    end
+  end)
+  sellAll:SetPoint("LEFT", quantityField, "RIGHT", 6, 0)
+
   recalculateDeposit = function()
     local group = activeGroup
     local quantity = tonumber(quantityInput:GetText())
-    if not group or not quantity or quantity < 1 then
-      depositInfo:SetText("Deposit: —")
-      return
-    end
-    local location = findBagStock(group)
-    if not location then
-      depositInfo:SetText("Deposit: unavailable")
+    if not group or not quantity or quantity < 1 or quantity ~= math.floor(quantity) then
+      depositInfo:SetText("deposit:: —")
       return
     end
     local auctionHouse = C_AuctionHouse
-    local isCommodity = false
-    if auctionHouse and auctionHouse.GetItemCommodityStatus then
-      local ok, status = pcall(auctionHouse.GetItemCommodityStatus, location)
-      isCommodity = ok and status == 2
-    end
     local deposit
-    if isCommodity and auctionHouse and auctionHouse.CalculateCommodityDeposit then
-      local ok, value = pcall(auctionHouse.CalculateCommodityDeposit, group.itemID, duration, quantity)
-      if ok then deposit = tonumber(value) end
-    elseif auctionHouse and auctionHouse.CalculateItemDeposit then
-      local ok, value = pcall(auctionHouse.CalculateItemDeposit, location, duration, quantity)
-      if ok then deposit = tonumber(value) end
+    if modernAH and auctionHouseOpen then
+      local itemInfo = group.auctionItemKey and auctionHouse.GetItemKeyInfo
+        and auctionHouse.GetItemKeyInfo(group.auctionItemKey)
+      if itemInfo and itemInfo.isCommodity and auctionHouse.CalculateCommodityDeposit then
+        local ok, value = pcall(auctionHouse.CalculateCommodityDeposit, group.itemID, duration, quantity)
+        if ok then deposit = tonumber(value) end
+      elseif auctionHouse.CalculateItemDeposit then
+        local location = findBagStock(group)
+        if location then
+          local ok, value = pcall(auctionHouse.CalculateItemDeposit, location, duration, quantity)
+          if ok then deposit = tonumber(value) end
+        end
+      end
     end
-    if not deposit and GetAuctionDeposit then
-      local copper = readPriceCopper() or 0
-      local ok, value = pcall(GetAuctionDeposit, duration, copper, copper, quantity, 1)
-      if ok then deposit = tonumber(value) end
+    local estimated
+    if deposit == nil and foreverClient and auctionHouseOpen then
+      local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
+      local item = group.link or group.itemID
+      local vendorPrice = getItemInfo and item and select(11, getItemInfo(item))
+      if type(vendorPrice) == "number" then
+        local rate = foreverDepositRates[duration] * (isNeutralAuctionHouse() and 5 or 1)
+        deposit = math.max(1, math.floor(vendorPrice * quantity * rate / 100))
+        estimated = true
+      end
     end
-    depositInfo:SetText(deposit and ("Deposit: " .. money(ui, deposit)) or "Deposit: unavailable")
+    depositInfo:SetText("deposit:: " .. (deposit and ((estimated and "~" or "") .. formatCopper(deposit)) or "—"))
   end
   local function updateSalesLock()
     salesLock:SetShown(not auctionHouseOpen)
@@ -862,7 +1079,7 @@ local function buildTab(panel, ui)
       quantityInput:ClearFocus()
     end
   end
-  local function postSelected(quantityOverride)
+  local function postSelected()
     local group = activeGroup
     if not group then postStatus:SetText("Select an item first."); return end
     if not auctionHouseOpen then postStatus:SetText("Open the Auction House to post."); return end
@@ -884,7 +1101,7 @@ local function buildTab(panel, ui)
       postStatus:SetText("Matching item not found in your bags.")
       return
     end
-    local quantity = quantityOverride or tonumber(quantityInput:GetText())
+    local quantity = sellAll.checked and stock or tonumber(quantityInput:GetText())
     if not quantity or quantity < 1 or quantity ~= math.floor(quantity) then
       postStatus:SetText("Enter a whole number quantity.")
       return
@@ -928,20 +1145,15 @@ local function buildTab(panel, ui)
       postStatus:SetText("Posting submitted.")
     end
   end
-  postButton:SetScript("OnClick", function() postSelected(nil) end)
-  sellAllButton:SetScript("OnClick", function()
-    local _, stock = findBagStock(activeGroup)
-    if not stock or stock < 1 then postStatus:SetText("No matching items in your bags."); return end
-    postSelected(stock)
-  end)
+  postButton:SetScript("OnClick", postSelected)
   local bookSummary = ui.Text(bookHost, "tiny", "muted")
-  bookSummary:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 4, -164)
-  bookSummary:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -4, -164)
+  bookSummary:SetPoint("TOPLEFT", salesForm, "BOTTOMLEFT", 4, -12)
+  bookSummary:SetPoint("TOPRIGHT", salesForm, "BOTTOMRIGHT", -4, -12)
   bookSummary:SetJustifyH("LEFT")
   bookSummary:Hide()
   local bookHeader = CreateFrame("Frame", nil, bookHost)
-  bookHeader:SetPoint("TOPLEFT", bookHost, "TOPLEFT", 2, -182)
-  bookHeader:SetPoint("TOPRIGHT", bookHost, "TOPRIGHT", -16, -182)
+  bookHeader:SetPoint("TOPLEFT", salesForm, "BOTTOMLEFT", 2, -30)
+  bookHeader:SetPoint("TOPRIGHT", salesForm, "BOTTOMRIGHT", -16, -30)
   bookHeader:SetHeight(18)
   local function headerText(text, width, point, relativePoint, x)
     local label = ui.Text(bookHeader, "tiny", "muted", "semi")
@@ -1117,22 +1329,22 @@ local function buildTab(panel, ui)
       depthScroll:SetVerticalScroll(0)
       priceManuallyEdited = false
       setPriceCopper(nil)
-      local savedQuantity
-      if group and MidasAuctionsDB and type(MidasAuctionsDB.itemQuantities) == "table" then
-        savedQuantity = MidasAuctionsDB.itemQuantities[nextKey]
+      if not sellAll.checked then
+        quantityInput:SetText(tostring(manualQuantity(group)))
       end
-      quantityInput:SetText(tostring(savedQuantity or 1))
     else
       activeGroup = group
     end
     if nextKey ~= oldKey then postStatus:SetText("") end
+    refreshScanPrices(group)
     updateSalesLock()
     for i = 1, #depthRows do depthRows[i]:Hide() end
     if not group or not group.marketKey then
       depthPane:Hide()
+      if sellAll.checked then quantityInput:SetText("0") end
       stockInfo:SetText("In your bags: 0 · Listed: 0")
-      depositInfo:SetText("Deposit: —")
-      bookIcon:Hide()
+      depositInfo:SetText("deposit:: —")
+      bookIconFrame:Hide()
       bookSummary:Hide()
       bookHeader:Hide()
       bookDivider:Hide()
@@ -1149,6 +1361,10 @@ local function buildTab(panel, ui)
       if (suggested or 0) ~= readPriceCopper() then setPriceCopper(suggested) end
     end
     local _, bagStock = findBagStock(group)
+    if sellAll.checked then
+      local quantity = tostring(bagStock or 0)
+      if quantityInput:GetText() ~= quantity then quantityInput:SetText(quantity) end
+    end
     local listedStock = 0
     for _, auction in ipairs(group.auctions) do
       if not auction.sold then listedStock = listedStock + (tonumber(auction.count) or 0) end
@@ -1158,7 +1374,8 @@ local function buildTab(panel, ui)
     local displayRows = quote and quote.rows or {}
     local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
       or (GetItemIcon and GetItemIcon(group.itemID)))
-    if icon then bookIcon:SetTexture(icon); bookIcon:Show() else bookIcon:Hide() end
+    if icon then bookIcon:SetTexture(icon) end
+    bookIconFrame:SetShown(icon ~= nil)
     if #displayRows == 0 then
       depthPane:Hide()
       bookTitle:SetText(group.name)
@@ -1167,7 +1384,7 @@ local function buildTab(panel, ui)
       if auctionHouseOpen then
         if not key then
           emptyStatus = "Auction House item key unavailable"
-        elseif isMidasScanning() then
+        elseif searchConflictsWithMidasScan() then
           emptyStatus = "Waiting for Midas scan"
         elseif modernAH and not C_AuctionHouse.SendSearchQuery then
           emptyStatus = "Item searches unavailable on this client"
@@ -1466,9 +1683,9 @@ local function buildTab(panel, ui)
       nextStatusRefresh = now + 5
       refresh()
     end
-    if not auctionHouseOpen or isMidasScanning() then return end
+    if not auctionHouseOpen then return end
     requestAuctions()
-    if marketRequest or now < nextMarketQuery then return end
+    if marketRequest or now < nextMarketQuery or searchConflictsWithMidasScan() then return end
     if modernAH then
       if not C_AuctionHouse.SendSearchQuery then return end
       if C_AuctionHouse.IsThrottledMessageSystemReady
@@ -1557,6 +1774,10 @@ local function register()
         if api.UI and api.UI.RequestRefresh then api.UI.RequestRefresh() end
       end,
       SCAN_COMPLETE = function()
+        scanRevision = scanRevision + 1
+        if refreshTab then refreshTab() end
+      end,
+      ANALYSIS_COMPLETE = function()
         if refreshTab then refreshTab() end
       end,
     },
