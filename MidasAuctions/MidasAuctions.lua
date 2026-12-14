@@ -20,6 +20,8 @@ local captureAuctions
 local updateMarket
 local handleMarketEvent
 local marketQuotes = {}
+local undercutQuotes = {}
+local undercutScan
 local marketErrors = {}
 local marketRequest
 local postingGroup
@@ -31,7 +33,6 @@ local lastMarketQuery = {}
 local sendingLegacySearch = false
 local OWNED_REFRESH_INTERVAL = 10
 local SELECTED_REFRESH_INTERVAL = 5
-local MARKET_REFRESH_INTERVAL = 15
 local MARKET_STALE_AFTER = 20
 local GOLD_ICON = "Interface\\MoneyFrame\\UI-GoldIcon"
 local SILVER_ICON = "Interface\\MoneyFrame\\UI-SilverIcon"
@@ -154,6 +155,7 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     ownedQueryPending = true
     nextOwnedQuery = GetTime() + (modernAH and 1 or 0.1)
     marketQuotes, lastMarketQuery, marketRequest = {}, {}, nil
+    undercutQuotes, undercutScan = {}, nil
     marketErrors = {}
     nextMarketQuery = nextOwnedQuery
     auctionGroups = nil
@@ -171,6 +173,7 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     auctionHouseOpen = false
     ownedQueryPending = false
     marketRequest, postingGroup, postedRefreshes = nil, nil, {}
+    undercutScan = nil
     if refreshTab then refreshTab() end
   elseif event == ownedUpdateEvent then
     if not auctionHouseOpen then return end
@@ -435,14 +438,22 @@ end
 handleMarketEvent = function(event, resultKey)
   local request = marketRequest
   if not request or not auctionHouseOpen then return end
-  local listings = {}
+  local listings = request.fullBook and {} or nil
+  local competingUnits = {}
   local function add(price, quantity, ownQuantity, auctionID)
     if not price or price <= 0 or not quantity or quantity <= 0 then return end
     ownQuantity = math.min(quantity, ownQuantity or 0)
+    local otherQuantity = quantity - ownQuantity
+    if otherQuantity > 0 then
+      competingUnits[price] = (competingUnits[price] or 0) + otherQuantity
+    end
+    if not listings then return end
     if ownQuantity > 0 and ownQuantity < quantity then
       -- A mixed result has no separate queue position for either portion.
-      add(price, ownQuantity, ownQuantity)
-      add(price, quantity - ownQuantity, 0)
+      listings[#listings + 1] = { price = price, qty = ownQuantity, own = true,
+        auctionID = 0, index = #listings + 1 }
+      listings[#listings + 1] = { price = price, qty = otherQuantity, own = false,
+        auctionID = 0, index = #listings + 1 }
       return
     end
     listings[#listings + 1] = { price = price, qty = quantity, own = ownQuantity > 0,
@@ -507,6 +518,20 @@ handleMarketEvent = function(event, resultKey)
     return
   end
 
+  local prices, supply = {}, {}
+  for price in pairs(competingUnits) do prices[#prices + 1] = price end
+  table.sort(prices)
+  local cumulativeUnits = 0
+  for i, price in ipairs(prices) do
+    cumulativeUnits = cumulativeUnits + competingUnits[price]
+    supply[i] = cumulativeUnits
+  end
+  local quote = { competitor = prices[1], prices = prices, supply = supply, partial = partial, checked = GetTime() }
+  undercutQuotes[request.key] = quote
+  marketErrors[request.key] = nil
+  marketRequest = nil
+  if not listings then return end
+
   -- At the same price, higher auction IDs are treated as newer listings.
   table.sort(listings, function(a, b)
     if a.price ~= b.price then return a.price < b.price end
@@ -514,10 +539,9 @@ handleMarketEvent = function(event, resultKey)
     if a.auctionID == 0 and a.own ~= b.own then return a.own end
     return a.index < b.index
   end)
-  local rows, row, competitor = {}
+  local rows, row = {}
   local price, priceCount, cumulative = nil, 0, 0
   for _, listing in ipairs(listings) do
-    if not listing.own and not competitor then competitor = listing.price end
     if listing.price ~= price then
       price = listing.price
       priceCount = priceCount + 1
@@ -535,12 +559,24 @@ handleMarketEvent = function(event, resultKey)
       row.cum = cumulative
     end
   end
-  marketQuotes[request.key] = { rows = rows, competitor = competitor,
-    priceCount = math.min(priceCount, 20), units = cumulative,
-    low = listings[1] and listings[1].price, partial = partial, checked = GetTime() }
-  marketErrors[request.key] = nil
-  marketRequest = nil
+  quote.rows, quote.priceCount, quote.units = rows, math.min(priceCount, 20), cumulative
+  quote.low = listings[1] and listings[1].price
+  marketQuotes[request.key] = quote
   if refreshTab then refreshTab() end
+end
+
+local function competingPosition(quote, ownPrice)
+  if not quote or not ownPrice then return end
+  local lowest, highest = 1, #quote.prices
+  while lowest <= highest do
+    local middle = math.floor((lowest + highest) / 2)
+    if quote.prices[middle] < ownPrice then
+      lowest = middle + 1
+    else
+      highest = middle - 1
+    end
+  end
+  return quote.competitor and (quote.competitor - ownPrice), quote.supply[highest] or 0
 end
 
 auctionEvents:SetScript("OnUpdate", function(self, elapsed)
@@ -550,7 +586,7 @@ auctionEvents:SetScript("OnUpdate", function(self, elapsed)
   self.marketElapsed = 0
   if marketRequest and GetTime() >= marketRequest.deadline then
     marketErrors[marketRequest.key] = "Auction House did not return results"
-    lastMarketQuery[marketRequest.key] = GetTime()
+    if marketRequest.fullBook then lastMarketQuery[marketRequest.key] = GetTime() end
     marketRequest = nil
   end
   local waitingForPostRefresh = updateMarket and updateMarket()
@@ -887,7 +923,8 @@ local function buildTab(panel, ui)
   makeSortHeader("item", "Item", 74, 48, false, true)
   local characterHeader = makeSortHeader("character", "Character", -430 - TIME_COLUMN_WIDTH, 66)
   makeSortHeader("ownPrice", "Your low", -350 - TIME_COLUMN_WIDTH, 76, true)
-  makeSortHeader("marketPrice", "Current / undercut", -236 - TIME_COLUMN_WIDTH, 110, true)
+  makeSortHeader("difference", "Undercut", -280 - TIME_COLUMN_WIDTH, 66, true)
+  makeSortHeader("ahead", "Ahead", -236 - TIME_COLUMN_WIDTH, 42, true)
   makeSortHeader("bags", "Stock", -196 - TIME_COLUMN_WIDTH, 38, true)
   makeSortHeader("bank", "Bank", -156 - TIME_COLUMN_WIDTH, 38, true)
   makeSortHeader("net", "On Sale", -78 - TIME_COLUMN_WIDTH, 76, true)
@@ -1602,6 +1639,8 @@ local function buildTab(panel, ui)
   local selectedCharacters
   local filterButton = ui.Button(leftPane, "Characters: All", 140, 24)
   filterButton:SetPoint("TOPRIGHT", leftPane, "TOPRIGHT", -14, -1)
+  local scanUndercuts = ui.Button(leftPane, "Scan undercuts", 128, 24)
+  scanUndercuts:SetPoint("TOPLEFT", leftPane, "TOPLEFT", 4, -1)
   local groupAuctions = not MidasAuctionsDB or MidasAuctionsDB.groupAuctions ~= false
   local groupToggle = ui.Checkbox(leftPane, "Group auctions", function(checked)
     if not MidasAuctionsDB then MidasAuctionsDB = {} end
@@ -1878,9 +1917,15 @@ local function buildTab(panel, ui)
     row.price:SetWidth(76)
     row.price:SetJustifyH("RIGHT")
     row.current = ui.Text(row, "small", "text")
-    row.current:SetPoint("RIGHT", row, "RIGHT", -236 - TIME_COLUMN_WIDTH, 0)
-    row.current:SetWidth(110)
+    row.current:SetPoint("RIGHT", row, "RIGHT", -280 - TIME_COLUMN_WIDTH, 0)
+    row.current:SetWidth(66)
     row.current:SetJustifyH("RIGHT")
+    row.current:SetWordWrap(false)
+    row.ahead = ui.Text(row, "small", "sub")
+    row.ahead:SetPoint("RIGHT", row, "RIGHT", -236 - TIME_COLUMN_WIDTH, 0)
+    row.ahead:SetWidth(42)
+    row.ahead:SetJustifyH("RIGHT")
+    row.ahead:SetWordWrap(false)
     row.stock = ui.Text(row, "tiny", "sub")
     row.stock:SetPoint("RIGHT", row, "RIGHT", -196 - TIME_COLUMN_WIDTH, 0)
     row.stock:SetWidth(38)
@@ -1928,6 +1973,22 @@ local function buildTab(panel, ui)
   local function setRowExpiry(row, auction, group, now)
     row.expiresAt, row.estimatedExpiry = auctionExpiry(auction, group)
     row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now))
+  end
+  local function setCompetition(row, difference, ahead, quote)
+    local marker = ""
+    if quote then
+      if quote.partial then marker = "*" end
+      local status = quoteStatus(quote)
+      if status == "Stale" or status == "Cached" then marker = marker .. "~" end
+    end
+    local deltaText = "—"
+    if difference then
+      local sign = difference > 0 and "+" or difference < 0 and "-" or ""
+      deltaText = sign .. formatCopper(math.abs(difference)) .. marker
+    end
+    row.current:SetText(deltaText)
+    row.ahead:SetText(ahead and (tostring(ahead) .. marker) or "—")
+    setColor(row.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
   end
   local lastCountdown
   leftPane:SetScript("OnUpdate", function(self, elapsed)
@@ -2040,6 +2101,7 @@ local function buildTab(panel, ui)
     local now = auctionClock()
     local onSale, incoming, auctionsCount, soldAuctions = 0, 0, 0, 0
     local entries = {}
+    local canScanUndercuts = false
     for _, group in ipairs(groups) do
       local groupActive, groupSold, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, 0, nil
       local item = group.link or group.itemID
@@ -2051,11 +2113,11 @@ local function buildTab(panel, ui)
           bank = math.max(0, total - bags)
         end
       end
-      local quote = marketQuotes[groupMarketKey(group)]
+      local key = groupMarketKey(group)
+      local quote = undercutQuotes[key]
       local summary = {
         group = group, item = group.name:lower(), character = group.characterName:lower(),
         bags = bags, bank = bank, quote = quote,
-        marketPrice = quote and quote.competitor,
         icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
           or (GetItemIcon and GetItemIcon(group.itemID))),
         selected = matchesSelection(group, selectedGroup),
@@ -2082,22 +2144,34 @@ local function buildTab(panel, ui)
           end
         end
         if not groupAuctions then
+          local difference, ahead = competingPosition(quote, ownPrice)
           entries[#entries + 1] = {
             summary = summary, auction = auction, order = #entries + 1, quantity = quantity,
+            difference = difference, ahead = ahead,
             ownPrice = ownPrice, expiresAt = auctionExpiry(auction, group),
             net = not auction.sold and proceeds > 0 and proceeds or nil,
             incoming = auction.sold and proceeds > 0 and proceeds or nil,
           }
         end
       end
+      if key and groupOwnLow then canScanUndercuts = true end
       if groupAuctions then
+        local difference, ahead = competingPosition(quote, groupOwnLow)
         entries[#entries + 1] = {
           summary = summary, order = #entries + 1, quantity = groupQuantity, ownPrice = groupOwnLow,
+          difference = difference, ahead = ahead,
           net = groupNet > 0 and groupNet or nil, incoming = groupIncoming > 0 and groupIncoming or nil,
           expiresAt = auctionExpiry(group.auctions[1], group),
           label = group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r",
         }
       end
+    end
+    if not undercutScan then scanUndercuts.text:SetText("Scan undercuts") end
+    if auctionHouseOpen and not undercutScan and canScanUndercuts
+      and (modernAH and C_AuctionHouse.SendSearchQuery or not modernAH and QueryAuctionItems) then
+      scanUndercuts:Enable()
+    else
+      scanUndercuts:Disable()
     end
 
     table.sort(entries, function(a, b)
@@ -2119,7 +2193,6 @@ local function buildTab(panel, ui)
       row:SetPoint("RIGHT", content, "RIGHT", -8, 0)
       row.stripe:SetShown((rowIndex % 2) == 0)
       row:SetHeight(height)
-      row.offset = y
       y = y + height
       row:Show()
       return row
@@ -2127,26 +2200,12 @@ local function buildTab(panel, ui)
     for _, entry in ipairs(entries) do
       local summary, auction = entry.summary, entry.auction
       local group = summary.group
-      local quote, marketPrice = summary.quote, summary.marketPrice
-      local status = quoteStatus(quote)
       local showDetails = groupAuctions and #group.auctions > 1 and expandedAuctions[group.key]
       local label = entry.label
       if auction then
         label = group.name .. (auction.sold and " |cff999999(Sold)|r" or "")
       end
       local quantity, ownPrice = entry.quantity, entry.ownPrice
-      local difference = marketPrice and ownPrice and (marketPrice - ownPrice) or nil
-      local currentText = quote and (quote.partial and "None in results" or "No competing buyouts") or "—"
-      if marketPrice then
-        currentText = formatCopper(marketPrice)
-        if difference then
-          local sign = difference > 0 and "+" or difference < 0 and "-" or ""
-          currentText = currentText .. " (" .. sign .. formatCopper(math.abs(difference)) .. ")"
-        end
-      end
-      if quote and status ~= "Live" then
-        currentText = currentText .. (status == "Partial results" and " *" or " · " .. status)
-      end
       local row = nextRow(auction and ROW_HEIGHT or GROUP_HEIGHT)
       row.itemID, row.link = group.itemID, (auction and auction.link) or group.link
       row.groupKey, row.group = group.key, group
@@ -2163,12 +2222,11 @@ local function buildTab(panel, ui)
       row.icon:SetTexture(summary.icon)
       row.icon:SetShown(summary.icon ~= nil)
       row.price:SetText(money(ui, ownPrice))
-      row.current:SetText(currentText)
+      setCompetition(row, entry.difference, entry.ahead, summary.quote)
       row.net:SetText(money(ui, entry.net))
       row.incoming:SetText(money(ui, entry.incoming))
       setItemQualityColor(row.listing, (auction and auction.quality) or group.quality)
       setColor(row.price, "teal")
-      setColor(row.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
       setColor(row.net, "text")
       setColor(row.incoming, "text")
       setRowExpiry(row, auction or group.auctions[1], group, now)
@@ -2190,8 +2248,11 @@ local function buildTab(panel, ui)
           row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
           row.listing:SetText(auction.sold and "Sold" or ("Auction " .. i))
           setColor(row.listing, "sub")
-          row.price:SetText(not auction.sold and money(ui, auction.unitPrice) or "")
-          row.current:SetText("")
+          local ownPrice = not auction.sold and tonumber(auction.unitPrice) or nil
+          if ownPrice and ownPrice <= 0 then ownPrice = nil end
+          row.price:SetText(money(ui, ownPrice))
+          local difference, ahead = competingPosition(summary.quote, ownPrice)
+          setCompetition(row, difference, ahead, summary.quote)
           row.stock:SetText("")
           row.bank:SetText("")
           local proceeds = money(ui, netProceeds(auction.price))
@@ -2216,12 +2277,19 @@ local function buildTab(panel, ui)
   updateMarket = function()
     if not panel:IsVisible() then return end
     local now = GetTime()
-    if now >= nextStatusRefresh then
+    local scanFinished = undercutScan and not marketRequest and undercutScan.next > #undercutScan.groups
+    if scanFinished then
+      undercutScan = nil
+    end
+    if scanFinished or now >= nextStatusRefresh then
       nextStatusRefresh = now + 5
       refresh()
     end
     if not auctionHouseOpen then return end
-    local postKey, postGroup = next(postedRefreshes)
+    local selected = selectedMarketGroup
+    local selectedKey = selected and groupMarketKey(selected)
+    local postGroup = selectedKey and postedRefreshes[selectedKey]
+    local postKey = postGroup and selectedKey
     local waitingForPostRefresh = postKey ~= nil
     if not waitingForPostRefresh then requestAuctions() end
     if marketRequest or now < nextMarketQuery or searchConflictsWithMidasScan() then
@@ -2235,39 +2303,27 @@ local function buildTab(panel, ui)
       return
     end
 
-    local group, key, oldest
-    local selected = selectedMarketGroup
-    local selectedKey = selected and groupMarketKey(selected)
+    local group, key
     if postKey then
       group, key = postGroup, postKey
       postedRefreshes[postKey] = nil
-    elseif selectedKey and now - (lastMarketQuery[selectedKey] or -math.huge) >= SELECTED_REFRESH_INTERVAL then
+    elseif selectedKey and (not lastMarketQuery[selectedKey]
+      or (not undercutScan and now - lastMarketQuery[selectedKey] >= SELECTED_REFRESH_INTERVAL)) then
       group, key = selected, selectedKey
-    else
-      local top = scroll:GetVerticalScroll()
-      local bottom = top + scroll:GetHeight()
-      local visibleGroups = {}
-      for _, row in ipairs(rows) do
-        if not row:IsShown() or row.offset > bottom then break end
-        if row.offset + row:GetHeight() >= top then visibleGroups[row.group] = true end
-      end
-      local groupVisible
-      for _, candidate in ipairs(auctionGroups or {}) do
-        local candidateKey = groupMarketKey(candidate)
-        local checked = lastMarketQuery[candidateKey] or -math.huge
-        local visible = visibleGroups[candidate] == true
-        if candidateKey and candidateKey ~= selectedKey and now - checked >= MARKET_REFRESH_INTERVAL
-          and (not group or (visible and not groupVisible) or (visible == groupVisible and checked < oldest)) then
-          group, key, oldest, groupVisible = candidate, candidateKey, checked, visible
-        end
-      end
+    elseif undercutScan then
+      local index = undercutScan.next
+      group = undercutScan.groups[index]
+      key = groupMarketKey(group)
+      undercutScan.next = index + 1
+      scanUndercuts.text:SetText(string.format("Scanning %d / %d", index, #undercutScan.groups))
     end
     if not group then return end
 
-    lastMarketQuery[key] = now
+    local fullBook = key == selectedKey
+    if fullBook then lastMarketQuery[key] = now end
     nextMarketQuery = now + 1.5
     marketRequest = { key = key, itemID = group.itemID, itemKey = group.auctionItemKey,
-      name = group.name, deadline = now + 6 }
+      name = group.name, deadline = now + 6, fullBook = fullBook }
     local ok, err
     if modernAH then
       local sortOrder = Enum and Enum.AuctionHouseSortOrder
@@ -2285,6 +2341,28 @@ local function buildTab(panel, ui)
       refresh()
     end
   end
+
+  scanUndercuts:SetScript("OnClick", function()
+    if not auctionHouseOpen or undercutScan then return end
+    local groups, seen = {}, {}
+    for _, group in ipairs(auctionGroups or {}) do
+      local key = groupMarketKey(group)
+      if key and not seen[key] then
+        for _, auction in ipairs(group.auctions) do
+          if not auction.sold and (tonumber(auction.unitPrice) or 0) > 0 then
+            groups[#groups + 1] = group
+            seen[key] = true
+            break
+          end
+        end
+      end
+    end
+    if #groups == 0 then return end
+    undercutScan = { groups = groups, next = 1 }
+    scanUndercuts:Disable()
+    scanUndercuts.text:SetText("Queued")
+    updateMarket()
+  end)
 
   refreshButton:SetScript("OnClick", function()
     ownedQueryPending = true
