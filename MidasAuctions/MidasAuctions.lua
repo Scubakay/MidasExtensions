@@ -2375,16 +2375,19 @@ local function buildTab(panel, ui)
     local canScanUndercuts = false
     for _, group in ipairs(groups) do
       local groupActive, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, nil
-      local hasSales, unknownSoldQuantity, soldQuantity = false, false, 0
+      local unknownSoldQuantity, soldQuantity = false, 0
       local oldestActive, lowestAuctionID
       local item = group.link or group.itemID
       local bags, bank
+      local details = groupAuctions and #group.auctions > 1 and expandedAuctions[group.key] and {} or nil
       if group.characterKey == characterKey and item and getItemCount then
         bags = getItemCount(item)
         local total = getItemCount(item, true)
         if bags and total then
           bank = math.max(0, total - bags)
         end
+        bags = bags and bags > 0 and bags or nil
+        bank = bank and bank > 0 and bank or nil
       end
       local key = groupMarketKey(group)
       local quote = undercutQuotes[key]
@@ -2402,7 +2405,6 @@ local function buildTab(panel, ui)
         if ownPrice and ownPrice <= 0 then ownPrice = nil end
         local quantity = auction.count or 0
         if auction.sold then
-          hasSales = true
           if quantity > 0 then
             soldQuantity = soldQuantity + quantity
           else
@@ -2425,12 +2427,13 @@ local function buildTab(panel, ui)
             groupOwnLow, lowestAuctionID = ownPrice, auctionID
           end
         end
-        if not groupAuctions then
+        if not groupAuctions or details then
+          local auctionEntries = details or entries
           local difference, ahead, uncertainAhead = competingPosition(quote, ownPrice, auction.auctionID)
-          entries[#entries + 1] = {
-            summary = summary, auction = auction, sold = auction.sold == true,
+          auctionEntries[#auctionEntries + 1] = {
+            summary = not details and summary or nil, auction = auction, sold = auction.sold == true,
             active = not auction.sold and 1 or nil,
-            order = #entries + 1, quantity = quantity,
+            order = #auctionEntries + 1, quantity = quantity,
             difference = difference, ahead = ahead, uncertainAhead = uncertainAhead,
             ownPrice = ownPrice, expiresAt = auctionExpiry(auction, group),
             net = not auction.sold and proceeds > 0 and proceeds or nil,
@@ -2446,8 +2449,9 @@ local function buildTab(panel, ui)
           soldLabel = soldQuantity > 0 and (soldQuantity .. "+ sold") or "sold"
         end
         entries[#entries + 1] = {
-          summary = summary, sold = hasSales, order = #entries + 1,
-          quantity = groupQuantity, ownPrice = groupOwnLow, active = groupActive > 0 and groupActive or nil,
+          summary = summary, order = #entries + 1, details = details,
+          quantity = groupQuantity > 0 and groupQuantity or nil,
+          ownPrice = groupOwnLow, active = groupActive > 0 and groupActive or nil,
           difference = difference, ahead = ahead, uncertainAhead = uncertainAhead,
           net = groupNet > 0 and groupNet or nil, incoming = groupIncoming > 0 and groupIncoming or nil,
           expiresAt = auctionExpiry(oldestActive, group), timedAuction = oldestActive,
@@ -2463,19 +2467,19 @@ local function buildTab(panel, ui)
       scanUndercuts:Disable()
     end
 
-    table.sort(entries, function(a, b)
+    local function compareEntries(a, b)
       if a.sold ~= b.sold then
-        if sortDescending then return b.sold end
         return a.sold
       end
-      local aValue = a[sortColumn] or a.summary[sortColumn]
-      local bValue = b[sortColumn] or b.summary[sortColumn]
+      local aValue = a[sortColumn] or (a.summary and a.summary[sortColumn])
+      local bValue = b[sortColumn] or (b.summary and b.summary[sortColumn])
       if aValue == bValue then return a.order < b.order end
       if aValue == nil then return false end
       if bValue == nil then return true end
       if sortDescending then return aValue > bValue end
       return aValue < bValue
-    end)
+    end
+    table.sort(entries, compareEntries)
 
     local rowIndex, y = 0, 0
     local function nextRow(height)
@@ -2493,7 +2497,7 @@ local function buildTab(panel, ui)
     for _, entry in ipairs(entries) do
       local summary, auction = entry.summary, entry.auction
       local group = summary.group
-      local showDetails = groupAuctions and #group.auctions > 1 and expandedAuctions[group.key]
+      local details = entry.details
       local label = entry.label
       if auction then
         label = group.name .. (auction.sold and " |cff999999(Sold)|r" or "")
@@ -2509,9 +2513,9 @@ local function buildTab(panel, ui)
       row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
       row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
       row.listing:SetText(label)
-      row.quantity:SetText((auction or quantity > 0) and (tostring(quantity) .. " x") or "")
-      row.stock:SetText(summary.bags and summary.bags > 0 and summary.bags or "")
-      row.bank:SetText(summary.bank and summary.bank > 0 and summary.bank or "")
+      row.quantity:SetText(quantity and (tostring(quantity) .. " x") or "")
+      row.stock:SetText(summary.bags or "")
+      row.bank:SetText(summary.bank or "")
       row.icon:SetTexture(summary.icon)
       row.icon:SetShown(summary.icon ~= nil)
       setMoneyColumn(row.price, ownPrice)
@@ -2522,13 +2526,13 @@ local function buildTab(panel, ui)
       setItemQualityColor(row.listing, (auction and auction.quality) or group.quality)
       setRowExpiry(row, auction or entry.timedAuction, group, now)
       row.expand:SetShown(not auction and #group.auctions > 1)
-      row.expand.text:SetText(showDetails and "−" or "+")
+      row.expand.text:SetText(details and "−" or "+")
       setRowCancel(row, auction or (#group.auctions == 1 and group.auctions[1]), group.characterKey == characterKey)
 
-      if showDetails then
-        for i = 1, #group.auctions do
-          local index = sortDescending and (#group.auctions - i + 1) or i
-          local auction = group.auctions[index]
+      if details then
+        table.sort(details, compareEntries)
+        for i, detail in ipairs(details) do
+          local auction = detail.auction
           local row = nextRow(ROW_HEIGHT)
           row.itemID, row.link, row.groupKey = group.itemID, auction.link or group.link, group.key
           row.group = group
@@ -2537,23 +2541,19 @@ local function buildTab(panel, ui)
           setRowCancel(row, auction, group.characterKey == characterKey)
           row.icon:Hide()
           row.character:Hide()
-          row.quantity:SetText(tostring(auction.count or 0) .. " x")
+          row.quantity:SetText(tostring(detail.quantity) .. " x")
           row.listing:ClearAllPoints()
           row.listing:SetPoint("LEFT", row.icon, "RIGHT", 12, 0)
           row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
           row.listing:SetText(auction.sold and "Sold" or ("Auction " .. i))
           setColor(row.listing, "sub")
-          local ownPrice = not auction.sold and tonumber(auction.unitPrice) or nil
-          if ownPrice and ownPrice <= 0 then ownPrice = nil end
-          setMoneyColumn(row.price, ownPrice)
-          row.active:SetText(auction.sold and "" or "1")
-          local difference, ahead, uncertainAhead = competingPosition(summary.quote, ownPrice, auction.auctionID)
-          setCompetition(row, difference, ownPrice, ahead, summary.quote, uncertainAhead)
+          setMoneyColumn(row.price, detail.ownPrice)
+          row.active:SetText(detail.active or "")
+          setCompetition(row, detail.difference, detail.ownPrice, detail.ahead, summary.quote, detail.uncertainAhead)
           row.stock:SetText("")
           row.bank:SetText("")
-          local proceeds = netProceeds(auction.price)
-          setMoneyColumn(row.net, not auction.sold and proceeds or nil)
-          setMoneyColumn(row.incoming, auction.sold and proceeds or nil)
+          setMoneyColumn(row.net, detail.net)
+          setMoneyColumn(row.incoming, detail.incoming)
           setRowExpiry(row, auction, group, now)
         end
       end
