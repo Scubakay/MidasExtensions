@@ -256,6 +256,7 @@ local function readAuction(index, ui)
       name = name or (itemID and ("Item " .. itemID)) or "Unknown item",
       quality = tonumber(quality),
       key = info.itemLink or itemID or name,
+      auctionID = info.auctionID,
       itemID = itemID,
       auctionItemKey = info.itemKey,
       link = info.itemLink,
@@ -440,13 +441,29 @@ handleMarketEvent = function(event, resultKey)
   local request = marketRequest
   if not request or not auctionHouseOpen then return end
   local listings = request.fullBook and {} or nil
-  local competingUnits = {}
-  local function add(price, quantity, ownQuantity, auctionID)
+  local levels, lowestCompetitor = {}, nil
+  local function add(price, quantity, ownQuantity, auctionID, accountAuction)
     if not price or price <= 0 or not quantity or quantity <= 0 then return end
     ownQuantity = math.min(quantity, ownQuantity or 0)
     local otherQuantity = quantity - ownQuantity
-    if otherQuantity > 0 then
-      competingUnits[price] = (competingUnits[price] or 0) + otherQuantity
+    if otherQuantity > 0 and (not lowestCompetitor or price < lowestCompetitor) then
+      lowestCompetitor = price
+    end
+    local level = levels[price]
+    if not level then
+      level = { units = 0, ids = {}, quantities = {} }
+      levels[price] = level
+    end
+    level.units = level.units + quantity
+    if auctionID and auctionID > 0 and (ownQuantity == 0 or otherQuantity == 0) then
+      level.ids[#level.ids + 1] = auctionID
+      level.quantities[auctionID] = quantity
+      if ownQuantity > 0 or accountAuction then
+        level.owned = level.owned or {}
+        level.owned[auctionID] = true
+      end
+    elseif modernAH then
+      level.unknown = true
     end
     if not listings then return end
     if ownQuantity > 0 and ownQuantity < quantity then
@@ -482,7 +499,9 @@ handleMarketEvent = function(event, resultKey)
       and resultKey == request.itemID then
       for i = 1, ah.GetNumCommoditySearchResults(resultKey) do
         local result = ah.GetCommoditySearchResultInfo(resultKey, i)
-        if result then add(result.unitPrice, result.quantity, result.numOwnerItems, result.auctionID) end
+        if result then
+          add(result.unitPrice, result.quantity, result.numOwnerItems, result.auctionID, result.containsAccountItem)
+        end
       end
       partial = incompleteResults(ah.HasFullCommoditySearchResults, resultKey)
     elseif (event == "ITEM_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_ADDED")
@@ -519,15 +538,27 @@ handleMarketEvent = function(event, resultKey)
     return
   end
 
-  local prices, supply = {}, {}
-  for price in pairs(competingUnits) do prices[#prices + 1] = price end
+  local prices, supply, positions = {}, {}, {}
+  for price in pairs(levels) do prices[#prices + 1] = price end
   table.sort(prices)
-  local cumulativeUnits = 0
+  local cumulative = 0
   for i, price in ipairs(prices) do
-    cumulativeUnits = cumulativeUnits + competingUnits[price]
-    supply[i] = cumulativeUnits
+    local level = levels[price]
+    if level.owned then
+      table.sort(level.ids, function(a, b) return a > b end)
+      local ahead = cumulative
+      for _, id in ipairs(level.ids) do
+        if level.owned[id] then
+          positions[id] = { price = price, ahead = ahead, uncertain = level.unknown }
+        end
+        ahead = ahead + level.quantities[id]
+      end
+    end
+    cumulative = cumulative + level.units
+    supply[i] = cumulative
   end
-  local quote = { competitor = prices[1], prices = prices, supply = supply, partial = partial, checked = GetTime() }
+  local quote = { competitor = lowestCompetitor, prices = prices, supply = supply,
+    positions = positions, partial = partial, checked = GetTime() }
   undercutQuotes[request.key] = quote
   marketErrors[request.key] = nil
   marketRequest = nil
@@ -566,8 +597,13 @@ handleMarketEvent = function(event, resultKey)
   if refreshTab then refreshTab() end
 end
 
-local function competingPosition(quote, ownPrice)
+local function competingPosition(quote, ownPrice, auctionID)
   if not quote or not ownPrice then return end
+  local difference = quote.competitor and (quote.competitor - ownPrice)
+  local position = quote.positions[auctionID]
+  if position and position.price == ownPrice then
+    return difference, position.ahead, position.uncertain
+  end
   local lowest, highest = 1, #quote.prices
   while lowest <= highest do
     local middle = math.floor((lowest + highest) / 2)
@@ -577,7 +613,7 @@ local function competingPosition(quote, ownPrice)
       highest = middle - 1
     end
   end
-  return quote.competitor and (quote.competitor - ownPrice), quote.supply[highest] or 0
+  return difference, quote.supply[highest] or 0, quote.prices[lowest] == ownPrice
 end
 
 auctionEvents:SetScript("OnUpdate", function(self, elapsed)
@@ -1976,7 +2012,7 @@ local function buildTab(panel, ui)
     row.sold = auction and auction.sold
     row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold))
   end
-  local function setCompetition(row, difference, ahead, quote)
+  local function setCompetition(row, difference, ahead, quote, uncertainAhead)
     local marker = ""
     if quote then
       if quote.partial then marker = "*" end
@@ -1989,7 +2025,8 @@ local function buildTab(panel, ui)
       deltaText = sign .. formatCopper(math.abs(difference)) .. marker
     end
     row.current:SetText(deltaText)
-    row.ahead:SetText(ahead and (tostring(ahead) .. marker) or "")
+    local aheadMarker = uncertainAhead and not quote.partial and ("*" .. marker) or marker
+    row.ahead:SetText(ahead and (tostring(ahead) .. aheadMarker) or "")
     setColor(row.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
   end
   local lastCountdown
@@ -2107,7 +2144,7 @@ local function buildTab(panel, ui)
     local canScanUndercuts = false
     for _, group in ipairs(groups) do
       local groupActive, groupSold, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, 0, nil
-      local oldestActive
+      local oldestActive, lowestAuctionID
       local item = group.link or group.itemID
       local bags, bank
       if group.characterKey == characterKey and item and getItemCount then
@@ -2145,16 +2182,18 @@ local function buildTab(panel, ui)
           groupNet = groupNet + proceeds
           auctionsCount = auctionsCount + 1
           groupQuantity = groupQuantity + quantity
-          if ownPrice and (not groupOwnLow or ownPrice < groupOwnLow) then
-            groupOwnLow = ownPrice
+          local auctionID = auction.auctionID
+          if ownPrice and (not groupOwnLow or ownPrice < groupOwnLow
+            or (ownPrice == groupOwnLow and (auctionID or 0) > (lowestAuctionID or 0))) then
+            groupOwnLow, lowestAuctionID = ownPrice, auctionID
           end
         end
         if not groupAuctions then
-          local difference, ahead = competingPosition(quote, ownPrice)
+          local difference, ahead, uncertainAhead = competingPosition(quote, ownPrice, auction.auctionID)
           entries[#entries + 1] = {
             summary = summary, auction = auction, sold = auction.sold == true,
             order = #entries + 1, quantity = quantity,
-            difference = difference, ahead = ahead,
+            difference = difference, ahead = ahead, uncertainAhead = uncertainAhead,
             ownPrice = ownPrice, expiresAt = auctionExpiry(auction, group),
             net = not auction.sold and proceeds > 0 and proceeds or nil,
             incoming = auction.sold and proceeds > 0 and proceeds or nil,
@@ -2163,11 +2202,11 @@ local function buildTab(panel, ui)
       end
       if key and groupOwnLow then canScanUndercuts = true end
       if groupAuctions then
-        local difference, ahead = competingPosition(quote, groupOwnLow)
+        local difference, ahead, uncertainAhead = competingPosition(quote, groupOwnLow, lowestAuctionID)
         entries[#entries + 1] = {
           summary = summary, sold = groupSold > 0, order = #entries + 1,
           quantity = groupQuantity, ownPrice = groupOwnLow,
-          difference = difference, ahead = ahead,
+          difference = difference, ahead = ahead, uncertainAhead = uncertainAhead,
           net = groupNet > 0 and groupNet or nil, incoming = groupIncoming > 0 and groupIncoming or nil,
           expiresAt = auctionExpiry(oldestActive, group), timedAuction = oldestActive,
           label = group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r",
@@ -2234,7 +2273,7 @@ local function buildTab(panel, ui)
       row.icon:SetTexture(summary.icon)
       row.icon:SetShown(summary.icon ~= nil)
       row.price:SetText(money(ui, ownPrice))
-      setCompetition(row, entry.difference, entry.ahead, summary.quote)
+      setCompetition(row, entry.difference, entry.ahead, summary.quote, entry.uncertainAhead)
       row.net:SetText(money(ui, entry.net))
       row.incoming:SetText(money(ui, entry.incoming))
       setItemQualityColor(row.listing, (auction and auction.quality) or group.quality)
@@ -2265,8 +2304,8 @@ local function buildTab(panel, ui)
           local ownPrice = not auction.sold and tonumber(auction.unitPrice) or nil
           if ownPrice and ownPrice <= 0 then ownPrice = nil end
           row.price:SetText(money(ui, ownPrice))
-          local difference, ahead = competingPosition(summary.quote, ownPrice)
-          setCompetition(row, difference, ahead, summary.quote)
+          local difference, ahead, uncertainAhead = competingPosition(summary.quote, ownPrice, auction.auctionID)
+          setCompetition(row, difference, ahead, summary.quote, uncertainAhead)
           row.stock:SetText("")
           row.bank:SetText("")
           local proceeds = money(ui, netProceeds(auction.price))
