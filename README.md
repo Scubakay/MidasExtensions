@@ -41,6 +41,8 @@ With the Auction House open, click **Scan undercuts** to check competing prices 
 
 Between manual scans, the selected item becomes eligible for a refresh every 5 seconds while the Auction House and Auctions tab are open. The addon sends one market search at a time with at least 1.5 seconds between searches. On the modern Auction House, owned listings and market searches can refresh while Midas waits for a full market snapshot. Market searches pause during Midas quick and price scans because those use the search interface. Legacy requests still wait during scans. The addon also rechecks your owned list about every 10 seconds while the tab is visible.
 
+**Undercut** is green when your price is tied for cheapest or lower, yellow for a price cut up to 2% of your unit price, and shades toward red at 10%. **Ahead** is green at zero units, yellow for 1–5, and shades toward red at 25 units.
+
 The table and offer book use the same search results. The offer book shows when the selected item was checked, and results become stale after 20 seconds. Legacy searches show the first matching page and mark incomplete results as partial. **Refresh** prioritizes a fresh check for the selected item and requests the owned list as soon as the query cooldown allows. Market prices are cached for display when the Auction House closes.
 
 Open the Auction House once on each character to refresh older saved listings with the exact item key used by the modern search API. Other characters' owned counts and sale status still come from their last saved snapshots.

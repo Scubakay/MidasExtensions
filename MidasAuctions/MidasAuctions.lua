@@ -2012,7 +2012,20 @@ local function buildTab(panel, ui)
     row.sold = auction and auction.sold
     row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold))
   end
-  local function setCompetition(row, difference, ahead, quote, uncertainAhead)
+  local function setPressureColor(text, value, yellowThrough, redAt)
+    if value == nil then
+      setColor(text, "muted")
+    elseif value <= 0 then
+      setColor(text, "green")
+    else
+      local blend = math.max(0, math.min(1, (value - yellowThrough) / (redAt - yellowThrough)))
+      local red = colors.red
+      text:SetTextColor(1 + (red[1] - 1) * blend,
+        0.82 + (red[2] - 0.82) * blend, 0.2 + (red[3] - 0.2) * blend, 1)
+    end
+  end
+
+  local function setCompetition(row, difference, ownPrice, ahead, quote, uncertainAhead)
     local marker = ""
     if quote then
       if quote.partial then marker = "*" end
@@ -2027,7 +2040,8 @@ local function buildTab(panel, ui)
     row.current:SetText(deltaText)
     local aheadMarker = uncertainAhead and not quote.partial and ("*" .. marker) or marker
     row.ahead:SetText(ahead and (tostring(ahead) .. aheadMarker) or "")
-    setColor(row.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
+    setPressureColor(row.current, difference and (-difference / ownPrice), 0.02, 0.10)
+    setPressureColor(row.ahead, ahead, 5, 25)
   end
   local lastCountdown
   leftPane:SetScript("OnUpdate", function(self, elapsed)
@@ -2273,7 +2287,7 @@ local function buildTab(panel, ui)
       row.icon:SetTexture(summary.icon)
       row.icon:SetShown(summary.icon ~= nil)
       row.price:SetText(money(ui, ownPrice))
-      setCompetition(row, entry.difference, entry.ahead, summary.quote, entry.uncertainAhead)
+      setCompetition(row, entry.difference, ownPrice, entry.ahead, summary.quote, entry.uncertainAhead)
       row.net:SetText(money(ui, entry.net))
       row.incoming:SetText(money(ui, entry.incoming))
       setItemQualityColor(row.listing, (auction and auction.quality) or group.quality)
@@ -2305,7 +2319,7 @@ local function buildTab(panel, ui)
           if ownPrice and ownPrice <= 0 then ownPrice = nil end
           row.price:SetText(money(ui, ownPrice))
           local difference, ahead, uncertainAhead = competingPosition(summary.quote, ownPrice, auction.auctionID)
-          setCompetition(row, difference, ahead, summary.quote, uncertainAhead)
+          setCompetition(row, difference, ownPrice, ahead, summary.quote, uncertainAhead)
           row.stock:SetText("")
           row.bank:SetText("")
           local proceeds = money(ui, netProceeds(auction.price))
