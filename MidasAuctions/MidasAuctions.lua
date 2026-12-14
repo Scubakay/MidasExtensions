@@ -340,19 +340,20 @@ local function auctionClock()
 end
 
 local function auctionExpiry(auction, group)
-  if auction.sold or not group.capturedAt or group.capturedAt <= 0 then return end
+  if not group.capturedAt or group.capturedAt <= 0 then return end
   local seconds = tonumber(auction.timeLeftSeconds)
   if seconds and seconds >= 0 then return group.capturedAt + seconds, false end
+  if auction.sold then return end
   local band = tonumber(auction.timeLeft)
   if not band then return end
   local maximum = TIME_BAND_MAX[group.modernSnapshot and band + 1 or band]
   if maximum then return group.capturedAt + maximum, true end
 end
 
-local function remainingText(expires, estimated, now)
+local function remainingText(expires, estimated, now, sold)
   if not expires then return "—" end
   local seconds = math.max(0, math.ceil(expires - now))
-  if seconds == 0 then return "Elapsed" end
+  if seconds == 0 then return sold and "Due" or "Elapsed" end
   local prefix = estimated and "≤" or ""
   if seconds < 60 then return prefix .. seconds .. "s" end
   local minutes = (estimated and math.ceil or math.floor)(seconds / 60)
@@ -1972,7 +1973,8 @@ local function buildTab(panel, ui)
 
   local function setRowExpiry(row, auction, group, now)
     row.expiresAt, row.estimatedExpiry = auctionExpiry(auction, group)
-    row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now))
+    row.sold = auction.sold
+    row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold))
   end
   local function setCompetition(row, difference, ahead, quote)
     local marker = ""
@@ -2000,7 +2002,7 @@ local function buildTab(panel, ui)
     lastCountdown = now
     for _, row in ipairs(rows) do
       if row:IsShown() and row.expiresAt then
-        local text = remainingText(row.expiresAt, row.estimatedExpiry, now)
+        local text = remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold)
         if row.remaining:GetText() ~= text then row.remaining:SetText(text) end
       end
     end
@@ -2049,7 +2051,8 @@ local function buildTab(panel, ui)
       end
       for _, group in ipairs(groups) do
         table.sort(group.auctions, function(a, b)
-          if a.sold ~= b.sold then return not a.sold end
+          local aSold, bSold = a.sold == true, b.sold == true
+          if aSold ~= bSold then return aSold end
           local aExpiry = auctionExpiry(a, group) or math.huge
           local bExpiry = auctionExpiry(b, group) or math.huge
           if aExpiry ~= bExpiry then return aExpiry < bExpiry end
@@ -2146,7 +2149,8 @@ local function buildTab(panel, ui)
         if not groupAuctions then
           local difference, ahead = competingPosition(quote, ownPrice)
           entries[#entries + 1] = {
-            summary = summary, auction = auction, order = #entries + 1, quantity = quantity,
+            summary = summary, auction = auction, sold = auction.sold == true,
+            order = #entries + 1, quantity = quantity,
             difference = difference, ahead = ahead,
             ownPrice = ownPrice, expiresAt = auctionExpiry(auction, group),
             net = not auction.sold and proceeds > 0 and proceeds or nil,
@@ -2158,7 +2162,8 @@ local function buildTab(panel, ui)
       if groupAuctions then
         local difference, ahead = competingPosition(quote, groupOwnLow)
         entries[#entries + 1] = {
-          summary = summary, order = #entries + 1, quantity = groupQuantity, ownPrice = groupOwnLow,
+          summary = summary, sold = groupSold > 0, order = #entries + 1,
+          quantity = groupQuantity, ownPrice = groupOwnLow,
           difference = difference, ahead = ahead,
           net = groupNet > 0 and groupNet or nil, incoming = groupIncoming > 0 and groupIncoming or nil,
           expiresAt = auctionExpiry(group.auctions[1], group),
@@ -2175,6 +2180,10 @@ local function buildTab(panel, ui)
     end
 
     table.sort(entries, function(a, b)
+      if a.sold ~= b.sold then
+        if sortDescending then return b.sold end
+        return a.sold
+      end
       local aValue = a[sortColumn] or a.summary[sortColumn]
       local bValue = b[sortColumn] or b.summary[sortColumn]
       if aValue == bValue then return a.order < b.order end
@@ -2234,7 +2243,9 @@ local function buildTab(panel, ui)
       row.expand.text:SetText(showDetails and "−" or "+")
 
       if showDetails then
-        for i, auction in ipairs(group.auctions) do
+        for i = 1, #group.auctions do
+          local index = sortDescending and (#group.auctions - i + 1) or i
+          local auction = group.auctions[index]
           local row = nextRow(ROW_HEIGHT)
           row.itemID, row.link, row.groupKey = group.itemID, auction.link or group.link, group.key
           row.group = group

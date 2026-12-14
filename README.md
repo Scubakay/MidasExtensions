@@ -21,7 +21,7 @@ Click any auction table header to sort, and click it again to reverse the order.
 
 The auctions table shows the current character's bag count under **Stock** and personal bank count under **Bank**. Click either header to sort by that count. Other characters' rows show a dash in both columns.
 
-The last column, **Time left**, counts down from the saved auction snapshot even while the Auction House is closed. Grouped rows show the earliest recorded expiry. Click **+** to see each auction's time. A **≤** prefix marks a countdown based on the upper end of a time band, used when the client or an older snapshot only provides a band.
+The last column, **Time left**, counts down to expiry for active auctions and to the payout for sold auctions when the client supplies that timer. The countdown uses the saved snapshot even while the Auction House is closed. Sold auctions and groups containing sales sort first in ascending order and last in descending order. Group rows show the earliest recorded payout if they contain sales, or the earliest expiry otherwise. Click **+** to see each auction's time. A dash indicates missing timing data. A **≤** prefix marks a countdown based on the upper end of an active auction's time band.
 
 The **Bags** panel below the table shows the current character's unbound items, including those in the equipped reagent bag on WoW Forever. Matching stacks share one icon. Selecting a bag icon or an auction row highlights the matching entries in both lists and opens the item's offer book and selling form. You can post directly from your bags before you have any active auctions. After you post the last copy, the bag icon disappears and the item stays selected with zero bag stock.
 
