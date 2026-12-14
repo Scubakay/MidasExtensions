@@ -17,7 +17,7 @@ The tab uses `MidasAPI.RegisterModule` (module API v4) and `MidasAPI.UI` for its
 
 Uncheck **Group auctions** next to the character selector to show one row per auction, with its own quantity, unit price, proceeds, and time left. Check it to restore the expandable item groups. Grouping is enabled by default, and the addon remembers your choice across sessions.
 
-While the Auction House is open, click **×** at the far right of one of your character's active listings to cancel it. Expand a group with multiple listings first. The confirmation shows which listing will be canceled, warns that the deposit is forfeited, and shows any cancellation fee the client provides.
+While the Auction House is open, click the red **×** at the far right of one of your character's active listings to cancel it. Expand a group with multiple listings first. The confirmation shows which listing will be canceled, warns that the deposit is forfeited, and shows any cancellation fee the client provides. The table requests a fresh owned-auction list after cancellation.
 
 Click any auction table header to sort, and click it again to reverse the order. Amounts start highest first, and **Time left** starts with the soonest expiry. The arrow shows the current direction. In grouped view, the item groups move together and expanded auctions stay under their group. **Undercut** sorts by the signed price difference, **Ahead** sorts by the number of units ahead, and missing values stay at the bottom.
 
@@ -35,9 +35,9 @@ Above the selling form, the selected item shows its bag and listed counts, Midas
 
 The deposit appears beside the duration selector and updates with the selected quantity and duration. On WoW Forever, a tilde marks an estimate based on vendor value when the client cannot quote a deposit.
 
-After the Auction House confirms a post from the selling form, the posted item gets the next available offer-book search if it is still selected.
+After the Auction House confirms a post from the selling form, the auction appears in the table immediately. A fresh owned-auction request verifies the row and enables cancellation. The posted item gets the next available offer-book search if it is still selected.
 
-Quantity shows your saved preference for the item. **Posting** shows how many items will actually be listed, capped by the available bag stock. With **Sell all** checked, both show the current bag count. **Total** shows what you would receive after the Auction House cut if the full posting quantity sells at the entered unit price.
+Quantity shows your saved preference for the item, shared between its auction rows and bag icon. **Posting** shows how many items will actually be listed, capped by the available bag stock. With **Sell all** checked, both show the current bag count. **Total** shows what you would receive after the Auction House cut if the full posting quantity sells at the entered unit price.
 
 With the Auction House open, click **Scan undercuts** to check competing prices and quantities for each distinct item with an active priced auction in the current character filter. The button shows progress and **Undercut** shows the difference between the lowest competing unit price and yours. **Ahead** sums the units in listings ahead of yours, including lower-priced listings and same-price listings with newer auction IDs when queue position is available. Group rows use your frontmost listing at the lowest active unit price. An asterisk marks partial results or an uncertain queue count. A tilde marks older or cached results. Only the selected item gets a detailed offer book. Other items get price checks only during a manual scan, which stops when the Auction House closes.
 

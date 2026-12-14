@@ -20,6 +20,7 @@ local legacyAuctionIndices = {}
 local cancelDialog = "MIDAS_AUCTIONS_CONFIRM_CANCEL"
 local auctionCut = 0.05
 local captureAuctions
+local recordPostedAuction
 local updateMarket
 local handleMarketEvent
 local marketQuotes = {}
@@ -31,6 +32,7 @@ local postingGroup
 local postedRefreshes = {}
 local nextOwnedQuery = 0
 local ownedQueryPending = false
+local ownedReloadAt
 local nextMarketQuery = 0
 local lastMarketQuery = {}
 local sendingLegacySearch = false
@@ -108,14 +110,19 @@ local function modernPriceTotal(item, amount, quantity)
 end
 
 local function requestAuctions()
-  if not auctionHouseOpen or marketRequest or GetTime() < nextOwnedQuery then return end
+  local now = GetTime()
+  if not auctionHouseOpen or marketRequest or now < (ownedReloadAt or nextOwnedQuery) then return end
   if modernAH then
     if not C_AuctionHouse.QueryOwnedAuctions then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady
       and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
     nextOwnedQuery = GetTime() + OWNED_REFRESH_INTERVAL
     ownedQueryPending = false
-    pcall(C_AuctionHouse.QueryOwnedAuctions, {})
+    local sent = pcall(C_AuctionHouse.QueryOwnedAuctions, {})
+    if not sent and ownedReloadAt then
+      ownedReloadAt = now + 1
+      return
+    end
   elseif type(GetOwnerAuctionItems) == "function" then
     if searchConflictsWithMidasScan() then return end
     nextOwnedQuery = GetTime() + OWNED_REFRESH_INTERVAL
@@ -124,6 +131,7 @@ local function requestAuctions()
   else
     return
   end
+  ownedReloadAt = nil
   nextMarketQuery = math.max(nextMarketQuery, GetTime() + 1)
 end
 
@@ -174,6 +182,7 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     end
   elseif event == "AUCTION_HOUSE_CLOSED" then
     auctionHouseOpen = false
+    ownedReloadAt = nil
     legacyAuctionIndices = {}
     if StaticPopup_Hide then StaticPopup_Hide(cancelDialog) end
     ownedQueryPending = false
@@ -187,17 +196,21 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     if captureAuctions then captureAuctions() end
     if refreshTab then refreshTab() end
   elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
-    ownedQueryPending = true
-    if postingGroup then
-      local key = postingGroup.searchKey
-      postedRefreshes[key] = postingGroup.group
-      postingGroup = nil
-      if updateMarket then updateMarket() end
+    if not auctionHouseOpen then return end
+    local posted = postingGroup
+    postingGroup = nil
+    ownedReloadAt = GetTime()
+    if posted then
+      recordPostedAuction(posted, ...)
+      if posted.searchKey then postedRefreshes[posted.searchKey] = posted.group end
+      bagRevision = bagRevision + 1
+      if refreshTab then refreshTab() end
     end
+    requestAuctions()
   elseif event == "AUCTION_HOUSE_POST_ERROR" then
     postingGroup = nil
   elseif event == "AUCTION_CANCELED" then
-    ownedQueryPending = true
+    if auctionHouseOpen then ownedReloadAt = GetTime() end
   elseif event == "GET_ITEM_INFO_RECEIVED" then
     bagRevision = bagRevision + 1
     if refreshTab then refreshTab() end
@@ -364,6 +377,7 @@ if StaticPopupDialogs then
         print("Midas Auctions: This listing changed. Choose it again from the refreshed auction list.")
         return
       end
+      ownedReloadAt = GetTime() + 1
       if modernAH then
         C_AuctionHouse.CancelAuction(target)
       else
@@ -371,7 +385,6 @@ if StaticPopupDialogs then
         legacyAuctionIndices = {}
         CancelAuction(target)
       end
-      ownedQueryPending = true
       if refreshTab then refreshTab() end
     end,
   }
@@ -411,7 +424,9 @@ local function auctionClock()
 end
 
 local function auctionExpiry(auction, group)
-  if not auction or not group.capturedAt or group.capturedAt <= 0 then return end
+  if not auction then return end
+  if auction.postedExpiry then return auction.postedExpiry, false end
+  if not group.capturedAt or group.capturedAt <= 0 then return end
   local seconds = tonumber(auction.timeLeftSeconds)
   if seconds and seconds >= 0 then return group.capturedAt + seconds, false end
   if auction.sold then return end
@@ -432,23 +447,36 @@ local function remainingText(expires, estimated, now, sold)
   return string.format("%s%dh %02dm", prefix, math.floor(minutes / 60), minutes % 60)
 end
 
-captureAuctions = function()
-  legacyAuctionIndices = {}
+local function ownedSnapshots()
   if not MidasAuctionsDB then MidasAuctionsDB = {} end
   if type(MidasAuctionsDB.characters) ~= "table" then MidasAuctionsDB.characters = {} end
+  return MidasAuctionsDB.characters
+end
+
+captureAuctions = function()
+  legacyAuctionIndices = {}
+  local characters = ownedSnapshots()
   local key, name, realm = currentCharacter()
   local snapshot = { name = name, realm = realm, faction = playerFaction(), auctions = {},
     updated = auctionClock(), modern = modernAH }
+  local seenIDs = {}
   local total = auctionCount()
   for i = 1, total do
     local auction = readAuction(i)
     if auction then
       auction.characterKey, auction.characterName = key, name
       snapshot.auctions[#snapshot.auctions + 1] = auction
+      if auction.auctionID then seenIDs[auction.auctionID] = true end
       if not modernAH then legacyAuctionIndices[auction] = i end
     end
   end
-  MidasAuctionsDB.characters[key] = snapshot
+  local previous = characters[key]
+  for _, auction in ipairs(previous and previous.auctions or {}) do
+    if auction.awaitOwnedUntil and auction.awaitOwnedUntil > snapshot.updated and not seenIDs[auction.auctionID] then
+      snapshot.auctions[#snapshot.auctions + 1] = auction
+    end
+  end
+  characters[key] = snapshot
   auctionGroups = nil
 end
 
@@ -474,6 +502,38 @@ local function matchesSelection(item, selected)
   local payload, selectedPayload = itemLinkPayload(item.link), itemLinkPayload(selected.link)
   if not modernAH then return itemSuffix(item.link) == itemSuffix(selected.link) end
   return payload ~= nil and payload == selectedPayload
+end
+
+recordPostedAuction = function(posted, auctionID)
+  if type(auctionID) ~= "number" or auctionID <= 0 then return end
+  local key, name, realm = currentCharacter()
+  local characters = ownedSnapshots()
+  local now = auctionClock()
+  local snapshot = characters[key]
+  if not snapshot then
+    snapshot = { name = name, realm = realm, faction = playerFaction(), auctions = {}, updated = now, modern = true }
+    characters[key] = snapshot
+  end
+  local auction = posted.auction
+  local selected = posted.group
+  local existing
+  local preferredKey = selected.characterKey == key and selected.key
+  for _, owned in ipairs(snapshot.auctions) do
+    if owned.auctionID == auctionID then return end
+    if matchesSelection(auction, owned) then
+      local itemKey = owned.key or owned.itemID or owned.link or owned.name
+      local rank = (tostring(itemKey) .. "::" .. key) == preferredKey and 3
+        or (itemKey == auction.key and 2 or 1)
+      if not existing or rank > existing.rank then existing = { key = itemKey, rank = rank } end
+    end
+  end
+  if existing then auction.key = existing.key end
+  auction.auctionID = auctionID
+  auction.characterKey, auction.characterName = key, name
+  auction.postedExpiry = now + auction.timeLeftSeconds
+  auction.awaitOwnedUntil = now + 20
+  snapshot.auctions[#snapshot.auctions + 1] = auction
+  auctionGroups = nil
 end
 
 local function knownAuctionItemKey(auction, knownKeys)
@@ -698,6 +758,7 @@ auctionEvents:SetScript("OnUpdate", function(self, elapsed)
     if marketRequest.fullBook then lastMarketQuery[marketRequest.key] = GetTime() end
     marketRequest = nil
   end
+  if ownedReloadAt then requestAuctions() end
   local waitingForPostRefresh = updateMarket and updateMarket()
   if ownedQueryPending and not waitingForPostRefresh then requestAuctions() end
 end)
@@ -1389,14 +1450,37 @@ local function buildTab(panel, ui)
       end
     end
   end
-  local function manualQuantity(group)
-    if group and MidasAuctionsDB and type(MidasAuctionsDB.itemQuantities) == "table" then
-      local quantity = tonumber(MidasAuctionsDB.itemQuantities[groupPriceKey(group)])
-      if quantity and quantity >= 1 and quantity < math.huge and quantity == math.floor(quantity) then
-        return quantity
+  local function quantityKey(group)
+    if modernAH and group.auctionItemKey then
+      return "auction:" .. marketKey(group.auctionItemKey)
+    elseif not modernAH and group.itemID then
+      return "legacy:" .. group.itemID .. ":" .. itemSuffix(group.link)
+    end
+    return "item:" .. (itemLinkPayload(group.link) or groupPriceKey(group))
+  end
+  local function savedQuantity(quantities, key)
+    local quantity = tonumber(quantities[key])
+    if quantity and quantity >= 1 and quantity < math.huge and quantity == math.floor(quantity) then
+      return quantity
+    end
+  end
+  local function migrateQuantity(group)
+    local quantities = MidasAuctionsDB and MidasAuctionsDB.itemQuantities
+    if not group or type(quantities) ~= "table" then return end
+    local key = quantityKey(group)
+    if savedQuantity(quantities, key) then return end
+    local quantity = savedQuantity(quantities, groupPriceKey(group))
+    local function matchingQuantity(items)
+      for _, item in ipairs(items or {}) do
+        local value = savedQuantity(quantities, groupPriceKey(item))
+        if value and quantityKey(item) == key then return value end
       end
     end
-    return 1
+    quantities[key] = quantity or matchingQuantity(bagItems) or matchingQuantity(auctionGroups)
+  end
+  local function manualQuantity(group)
+    local quantities = MidasAuctionsDB and MidasAuctionsDB.itemQuantities
+    return group and type(quantities) == "table" and savedQuantity(quantities, quantityKey(group)) or 1
   end
   local sellAll
   local availableQuantity = 0
@@ -1432,7 +1516,7 @@ local function buildTab(panel, ui)
     if quantity and quantity >= 1 and quantity < math.huge and quantity == math.floor(quantity) then
       if not MidasAuctionsDB then MidasAuctionsDB = {} end
       if type(MidasAuctionsDB.itemQuantities) ~= "table" then MidasAuctionsDB.itemQuantities = {} end
-      MidasAuctionsDB.itemQuantities[groupPriceKey(activeGroup)] = quantity
+      MidasAuctionsDB.itemQuantities[quantityKey(activeGroup)] = quantity
     end
     updateQuantity(availableQuantity)
   end)
@@ -1521,8 +1605,19 @@ local function buildTab(panel, ui)
     local isCommodity = itemStatus == 2
     local post = isCommodity and ah.PostCommodity or ah.PostItem
     if type(post) ~= "function" then postStatus:SetText("Posting is unavailable on this client."); return end
-    local searchKey = groupMarketKey(group)
-    postingGroup = searchKey and { group = group, searchKey = searchKey } or nil
+    local link = bagItemLink(location:GetBagAndSlot()) or group.link
+    local item = link or group.itemID
+    local hours = foreverClient and ({ 2, 8, 24 })[duration] or ({ 12, 24, 48 })[duration]
+    local posted = {
+      group = group, searchKey = groupMarketKey(group),
+      auction = {
+        key = item or group.name, itemID = group.itemID, link = link, marketKey = item,
+        auctionItemKey = group.auctionItemKey, name = group.name, quality = group.quality,
+        count = quantity, price = copper * quantity, unitPrice = copper,
+        sold = false, timeLeftSeconds = hours * 3600,
+      },
+    }
+    postingGroup = posted
     local ok, needsConfirmation
     if isCommodity then
       ok, needsConfirmation = pcall(post, location, duration, quantity, copper)
@@ -1532,6 +1627,8 @@ local function buildTab(panel, ui)
     if not ok then
       postingGroup = nil
       postStatus:SetText("Could not post: " .. tostring(needsConfirmation))
+    elseif postingGroup ~= posted then
+      return
     elseif needsConfirmation then
       postStatus:SetText("Confirm the posting in the Auction House.")
     else
@@ -1858,6 +1955,7 @@ local function buildTab(panel, ui)
       depthScroll:SetVerticalScroll(0)
     end
     activeGroup = group
+    migrateQuantity(group)
     if differentItem then
       awaitingInitialPrice = group ~= nil
       setPriceCopper(nil)
@@ -2065,6 +2163,7 @@ local function buildTab(panel, ui)
     end)
     row.expand = expand
     row.cancel = ui.Button(row, "×", 14, 16)
+    setColor(row.cancel.text, "red")
     row.cancel:SetPoint("RIGHT", row, "RIGHT", 0, 0)
     ui.HelpTip(row.cancel, "Cancel auction", { "Opens a confirmation for this listing." })
     row.cancel:SetScript("OnClick", function()
@@ -2087,7 +2186,7 @@ local function buildTab(panel, ui)
 
   local function setRowCancel(row, auction, ownCharacter)
     row.cancelAuction = nil
-    if auctionHouseOpen and ownCharacter and auction and not auction.sold
+    if auctionHouseOpen and ownCharacter and auction and not auction.sold and not auction.awaitOwnedUntil
       and StaticPopup_Show and StaticPopupDialogs and StaticPopupDialogs[cancelDialog] then
       if modernAH then
         if auction.auctionID and auction.auctionID > 0 and C_AuctionHouse.CancelAuction
@@ -2457,6 +2556,7 @@ local function buildTab(panel, ui)
       refresh()
     end
     if not auctionHouseOpen then return end
+    if ownedReloadAt then return end
     local selected = selectedMarketGroup
     local selectedKey = selected and groupMarketKey(selected)
     local postGroup = selectedKey and postedRefreshes[selectedKey]
