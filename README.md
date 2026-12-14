@@ -33,7 +33,7 @@ Above the selling form, the selected item shows its bag and listed counts, Midas
 
 **Chart** opens the selected item in Midas Charts. The **Tree**, **Book**, **Heat**, **Trades**, and **Stock** chips are dimmed until direct links are available. Right-click any chip for item-specific actions, including adding or removing the item from the watchlist. **Watched** indicates that the item is on the watchlist.
 
-The deposit appears beside the duration selector and updates with the selected quantity and duration. On WoW Forever, a tilde marks an estimate based on vendor value when the client cannot quote a deposit.
+The deposit appears beside the duration selector and uses the quantity in the form, even when those items are still listed and unavailable in your bags. It previews the deposit for posting at the selected duration. The unit price affects sale proceeds, while the deposit is independent of the asking price. On WoW Forever, a tilde marks a vendor-value estimate when the client cannot quote a deposit. Estimates made with the Auction House closed use the last observed auction house type, with faction rates as the default.
 
 After the Auction House confirms a post from the selling form, the auction appears in the table immediately. A fresh owned-auction request verifies the row and enables cancellation. The posted item gets the next available offer-book search if it is still selected.
 

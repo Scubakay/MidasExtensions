@@ -1501,8 +1501,12 @@ local function buildTab(panel, ui)
     local net = group and quantity > 0 and copper and copper > 0
       and netProceeds(postingUnitPrice(copper) * quantity)
     saleValueInfo:SetText("Total: " .. (net and moneyWithCoins(net) or "—"))
-    if not group or quantity < 1 then
-      depositInfo:SetText("deposit: —")
+    -- Preview the entered quantity even when the items are still on auction.
+    -- The stock-capped quantity above is the amount the Post button can list.
+    local depositQuantity = tonumber(quantityInput:GetText())
+    if not group or not depositQuantity or depositQuantity < 1
+      or depositQuantity >= math.huge or depositQuantity ~= math.floor(depositQuantity) then
+      depositInfo:SetText("Deposit: —")
       return
     end
     local auctionHouse = C_AuctionHouse
@@ -1511,28 +1515,28 @@ local function buildTab(panel, ui)
       local itemInfo = group.auctionItemKey and auctionHouse.GetItemKeyInfo
         and auctionHouse.GetItemKeyInfo(group.auctionItemKey)
       if itemInfo and itemInfo.isCommodity and auctionHouse.CalculateCommodityDeposit then
-        local ok, value = pcall(auctionHouse.CalculateCommodityDeposit, group.itemID, duration, quantity)
+        local ok, value = pcall(auctionHouse.CalculateCommodityDeposit, group.itemID, duration, depositQuantity)
         if ok then deposit = tonumber(value) end
       elseif auctionHouse.CalculateItemDeposit then
         local location = findBagStock(group)
         if location then
-          local ok, value = pcall(auctionHouse.CalculateItemDeposit, location, duration, quantity)
+          local ok, value = pcall(auctionHouse.CalculateItemDeposit, location, duration, depositQuantity)
           if ok then deposit = tonumber(value) end
         end
       end
     end
     local estimated
-    if deposit == nil and foreverClient and auctionHouseOpen then
+    if deposit == nil and foreverClient then
       local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
       local item = group.link or group.itemID
       local vendorPrice = getItemInfo and item and select(11, getItemInfo(item))
       if type(vendorPrice) == "number" then
-        local rate = foreverDepositRates[duration] * (isNeutralAuctionHouse() and 5 or 1)
-        deposit = math.max(1, math.floor(vendorPrice * quantity * rate / 100))
+        local rate = foreverDepositRates[duration] * (auctionCut == 0.15 and 5 or 1)
+        deposit = math.max(1, math.floor(vendorPrice * depositQuantity * rate / 100))
         estimated = true
       end
     end
-    depositInfo:SetText("deposit: " .. (deposit and ((estimated and "~" or "") .. formatCopper(deposit)) or "—"))
+    depositInfo:SetText("Deposit: " .. (deposit and ((estimated and "~" or "") .. moneyWithCoins(deposit)) or "—"))
   end
   local function updateSalesLock()
     salesLock:SetShown(not auctionHouseOpen)
@@ -1941,7 +1945,7 @@ local function buildTab(panel, ui)
       depthPane:Hide()
       updateQuantity(0)
       stockInfo:SetText("In your bags: 0 · Listed: 0")
-      depositInfo:SetText("deposit: —")
+      depositInfo:SetText("Deposit: —")
       bookIconFrame:Hide()
       bookSummary:Hide()
       bookHeader:Hide()
