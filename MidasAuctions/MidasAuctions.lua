@@ -7,6 +7,8 @@ local CANCEL_COLUMN_WIDTH = 18
 local ACTIVE_COLUMN_WIDTH = 44
 local TIME_BAND_MAX = { 30 * 60, 2 * 3600, 12 * 3600, 48 * 3600 }
 local refreshTab
+local flushTabRefresh
+local MARKET_BATCH_SIZE = 100
 local scanRevision = 0
 local bagRevision = 0
 local auctionGroups
@@ -17,6 +19,7 @@ local interfaceVersion = GetBuildInfo and select(4, GetBuildInfo()) or 0
 local foreverClient = interfaceVersion >= 16000 and interfaceVersion < 17000
 local foreverDepositRates = { 5, 20, 60 }
 local auctionHouseOpen = false
+local auctionSupportsCopper = false
 local legacyAuctionIndices = {}
 local cancelDialog = "MIDAS_AUCTIONS_CONFIRM_CANCEL"
 local auctionCut = 0.05
@@ -133,6 +136,11 @@ end
 auctionEvents:SetScript("OnEvent", function(_, event, ...)
   if event == "AUCTION_HOUSE_SHOW" then
     auctionHouseOpen = true
+    auctionSupportsCopper = false
+    if modernAH and C_AuctionHouse.SupportsCopperValues then
+      local ok, supported = pcall(C_AuctionHouse.SupportsCopperValues)
+      auctionSupportsCopper = ok and supported
+    end
     bagRevision = bagRevision + 1
     ownedQueryPending = true
     nextOwnedQuery = GetTime() + (modernAH and 1 or 0.1)
@@ -145,7 +153,7 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     if refreshTab then refreshTab() end
     if C_Timer and C_Timer.After then
       C_Timer.After(modernAH and 1 or 0.1, function()
-        if ownedQueryPending then requestAuctions() end
+        if auctionHouseOpen and ownedQueryPending then requestAuctions() end
       end)
     else
       nextOwnedQuery = GetTime()
@@ -426,6 +434,7 @@ local function ownedSnapshots()
 end
 
 captureAuctions = function()
+  if not auctionHouseOpen then return end
   legacyAuctionIndices = {}
   local characters = ownedSnapshots()
   local key, name, realm = currentCharacter()
@@ -510,7 +519,7 @@ end
 
 local function knownAuctionItemKey(auction, knownKeys)
   local key = auction.auctionItemKey or knownKeys[auction.marketKey]
-  if key or not (auction.itemID and C_AuctionHouse.GetItemKeyInfo) then return key end
+  if key or not (auctionHouseOpen and auction.itemID and C_AuctionHouse.GetItemKeyInfo) then return key end
   local baseKey = { itemID = auction.itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
   local info = C_AuctionHouse.GetItemKeyInfo(baseKey)
   if info and not info.isEquipment and not info.isPet then return baseKey end
@@ -541,9 +550,7 @@ local function matchesMarketItem(request, resultKey)
   return info and not info.isEquipment and not info.isPet
 end
 
-handleMarketEvent = function(event, resultKey)
-  local request = marketRequest
-  if not request or not auctionHouseOpen then return end
+local function readMarketResults(request, event, resultKey)
   local listings = request.fullBook and {} or nil
   local levels, lowestCompetitor = {}, nil
   local function add(price, quantity, ownQuantity, auctionID, accountAuction)
@@ -585,20 +592,6 @@ handleMarketEvent = function(event, resultKey)
   local partial
   if modernAH then
     local ah = C_AuctionHouse
-    if event == "AUCTION_HOUSE_NEW_RESULTS_RECEIVED" then
-      if not matchesMarketItem(request, resultKey) then return end
-      -- Read the completed buffers after the client has dispatched its result events.
-      C_Timer.After(0, function()
-        if marketRequest ~= request then return end
-        local info = ah.GetItemKeyInfo and ah.GetItemKeyInfo(resultKey)
-        if info and info.isCommodity then
-          handleMarketEvent("COMMODITY_SEARCH_RESULTS_UPDATED", resultKey.itemID)
-        else
-          handleMarketEvent("ITEM_SEARCH_RESULTS_UPDATED", resultKey)
-        end
-      end)
-      return
-    end
     if (event == "COMMODITY_SEARCH_RESULTS_UPDATED" or event == "COMMODITY_SEARCH_RESULTS_ADDED")
       and resultKey == request.itemID then
       for i = 1, ah.GetNumCommoditySearchResults(resultKey) do
@@ -606,6 +599,7 @@ handleMarketEvent = function(event, resultKey)
         if result then
           add(result.unitPrice, result.quantity, result.numOwnerItems, result.auctionID, result.containsAccountItem)
         end
+        if i % MARKET_BATCH_SIZE == 0 then coroutine.yield() end
       end
       partial = incompleteResults(ah.HasFullCommoditySearchResults, resultKey)
     elseif (event == "ITEM_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_ADDED")
@@ -617,6 +611,7 @@ handleMarketEvent = function(event, resultKey)
           add(math.floor(result.buyoutAmount / quantity), quantity,
             result.containsAccountItem and quantity or (result.containsOwnerItem and quantity or 0), result.auctionID)
         end
+        if i % MARKET_BATCH_SIZE == 0 then coroutine.yield() end
       end
       partial = incompleteResults(ah.HasFullItemSearchResults, resultKey)
     else
@@ -643,7 +638,10 @@ handleMarketEvent = function(event, resultKey)
   end
 
   local prices, supply, positions = {}, {}, {}
-  for price in pairs(levels) do prices[#prices + 1] = price end
+  for price in pairs(levels) do
+    prices[#prices + 1] = price
+    if modernAH and #prices % MARKET_BATCH_SIZE == 0 then coroutine.yield() end
+  end
   table.sort(prices)
   local cumulative = 0
   for i, price in ipairs(prices) do
@@ -651,54 +649,103 @@ handleMarketEvent = function(event, resultKey)
     if level.owned then
       table.sort(level.ids, function(a, b) return a > b end)
       local ahead = cumulative
-      for _, id in ipairs(level.ids) do
+      for j, id in ipairs(level.ids) do
         if level.owned[id] then
           positions[id] = { price = price, ahead = ahead, uncertain = level.unknown }
         end
         ahead = ahead + level.quantities[id]
+        if modernAH and j % MARKET_BATCH_SIZE == 0 then coroutine.yield() end
       end
     end
     cumulative = cumulative + level.units
     supply[i] = cumulative
+    if modernAH and i % MARKET_BATCH_SIZE == 0 then coroutine.yield() end
   end
   local quote = { competitor = lowestCompetitor, prices = prices, supply = supply,
-    positions = positions, partial = partial, checked = GetTime() }
-  undercutQuotes[request.key] = quote
-  marketErrors[request.key] = nil
-  marketRequest = nil
-  if not listings then return end
-
-  -- At the same price, higher auction IDs are treated as newer listings.
-  table.sort(listings, function(a, b)
-    if a.price ~= b.price then return a.price < b.price end
-    if a.auctionID ~= b.auctionID then return a.auctionID > b.auctionID end
-    if a.auctionID == 0 and a.own ~= b.own then return a.own end
-    return a.index < b.index
-  end)
-  local rows, row = {}
-  local price, priceCount, cumulative = nil, 0, 0
-  for _, listing in ipairs(listings) do
-    if listing.price ~= price then
-      price = listing.price
-      priceCount = priceCount + 1
-      row = nil
+    positions = positions, partial = partial }
+  if listings then
+    -- Queue positions use all prices, while the book only shows the cheapest 20.
+    local cutoff = prices[20]
+    if cutoff then
+      local kept = 0
+      for i = 1, #listings do
+        local listing = listings[i]
+        listings[i] = nil
+        if listing.price <= cutoff then
+          kept = kept + 1
+          listings[kept] = listing
+        end
+        if modernAH and i % MARKET_BATCH_SIZE == 0 then coroutine.yield() end
+      end
     end
-    if priceCount <= 20 then
+
+    -- At the same price, higher auction IDs are treated as newer listings.
+    table.sort(listings, function(a, b)
+      if a.price ~= b.price then return a.price < b.price end
+      if a.auctionID ~= b.auctionID then return a.auctionID > b.auctionID end
+      if a.auctionID == 0 and a.own ~= b.own then return a.own end
+      return a.index < b.index
+    end)
+    local rows, row = {}
+    local price, priceCount, units = nil, 0, 0
+    for i, listing in ipairs(listings) do
+      if listing.price ~= price then
+        price = listing.price
+        priceCount = priceCount + 1
+        row = nil
+      end
       local ageUnknown = listing.auctionID == 0
       if not row or row.own or listing.own or row.ageUnknown ~= ageUnknown then
         row = { price = price, priceIndex = priceCount, qty = 0, own = listing.own,
-          ageUnknown = ageUnknown, previous = cumulative }
+          ageUnknown = ageUnknown, previous = units }
         rows[#rows + 1] = row
       end
       row.qty = row.qty + listing.qty
-      cumulative = cumulative + listing.qty
-      row.cum = cumulative
+      units = units + listing.qty
+      row.cum = units
+      if modernAH and i % MARKET_BATCH_SIZE == 0 then coroutine.yield() end
     end
+    quote.rows, quote.priceCount, quote.units = rows, priceCount, units
+    quote.low = prices[1]
+    marketQuotes[request.key] = quote
   end
-  quote.rows, quote.priceCount, quote.units = rows, math.min(priceCount, 20), cumulative
-  quote.low = listings[1] and listings[1].price
-  marketQuotes[request.key] = quote
-  if refreshTab then refreshTab() end
+  quote.checked = GetTime()
+  undercutQuotes[request.key] = quote
+  marketErrors[request.key] = nil
+  marketRequest = nil
+  if listings and refreshTab then refreshTab() end
+end
+
+handleMarketEvent = function(event, resultKey)
+  local request = marketRequest
+  if not request or not auctionHouseOpen then return end
+  if not modernAH then
+    readMarketResults(request, event, resultKey)
+    return
+  end
+  if event == "AUCTION_HOUSE_NEW_RESULTS_RECEIVED" then
+    if not matchesMarketItem(request, resultKey) then return end
+    C_Timer.After(0, function()
+      if not auctionHouseOpen or marketRequest ~= request or request.reader then return end
+      local ah = C_AuctionHouse
+      local info = ah.GetItemKeyInfo and ah.GetItemKeyInfo(resultKey)
+      if info and info.isCommodity then
+        handleMarketEvent("COMMODITY_SEARCH_RESULTS_UPDATED", resultKey.itemID)
+      else
+        handleMarketEvent("ITEM_SEARCH_RESULTS_UPDATED", resultKey)
+      end
+    end)
+    return
+  end
+  local commodity = event == "COMMODITY_SEARCH_RESULTS_UPDATED" or event == "COMMODITY_SEARCH_RESULTS_ADDED"
+  local item = event == "ITEM_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_ADDED"
+  if not ((commodity and resultKey == request.itemID) or (item and matchesMarketItem(request, resultKey))) then
+    return
+  end
+  -- A new matching update can change the indices in the client's result buffer.
+  request.reader = coroutine.create(function()
+    readMarketResults(request, event, resultKey)
+  end)
 end
 
 local function competingPosition(quote, ownPrice, auctionID)
@@ -721,14 +768,31 @@ local function competingPosition(quote, ownPrice, auctionID)
 end
 
 auctionEvents:SetScript("OnUpdate", function(self, elapsed)
+  if flushTabRefresh then flushTabRefresh() end
   if not auctionHouseOpen then return end
+  local request = marketRequest
+  if request and request.reader then
+    if searchConflictsWithMidasScan() then
+      marketRequest = nil
+    else
+      local ok, err = coroutine.resume(request.reader)
+      if not ok then
+        marketErrors[request.key] = "Auction House results failed: " .. tostring(err)
+        marketRequest = nil
+        if refreshTab then refreshTab() end
+      elseif coroutine.status(request.reader) == "dead" then
+        request.reader = nil
+      end
+    end
+  end
   self.marketElapsed = (self.marketElapsed or 0) + elapsed
   if self.marketElapsed < 0.25 then return end
   self.marketElapsed = 0
-  if marketRequest and GetTime() >= marketRequest.deadline then
+  if marketRequest and not marketRequest.reader and GetTime() >= marketRequest.deadline then
     marketErrors[marketRequest.key] = "Auction House did not return results"
     if marketRequest.fullBook then lastMarketQuery[marketRequest.key] = GetTime() end
     marketRequest = nil
+    if refreshTab then refreshTab() end
   end
   if ownedReloadAt then requestAuctions() end
   local waitingForPostRefresh = updateMarket and updateMarket()
@@ -1245,12 +1309,7 @@ local function buildTab(panel, ui)
     end
   end
   local function postingUnitPrice(copper)
-    if not modernAH then return copper end
-    local supportsCopper = C_AuctionHouse.SupportsCopperValues
-    if supportsCopper then
-      local ok, supported = pcall(supportsCopper)
-      if ok and supported then return copper end
-    end
+    if not modernAH or auctionSupportsCopper then return copper end
     return math.floor((copper + 50) / 100) * 100
   end
   local function setPriceCopper(value)
@@ -1390,6 +1449,7 @@ local function buildTab(panel, ui)
     end
   end
   local bagItems, bagItemsByKey, displayedBagRevision = {}, {}
+  local bagAuctionKeys = {}
   local function refreshBagItems()
     if displayedBagRevision == bagRevision then return end
     displayedBagRevision = bagRevision
@@ -1408,12 +1468,14 @@ local function buildTab(panel, ui)
             item = { key = key, itemID = itemID, link = link, marketKey = link or itemID,
               name = name or ("Item " .. itemID), qty = 0, auctions = {} }
             if modernAH then
-              if C_AuctionHouse.GetItemKeyFromItem and ItemLocation and ItemLocation.CreateFromBagAndSlot then
+              if auctionHouseOpen and C_AuctionHouse.GetItemKeyFromItem
+                and ItemLocation and ItemLocation.CreateFromBagAndSlot then
                 local location = ItemLocation:CreateFromBagAndSlot(bag, slot)
                 local ok, auctionKey = pcall(C_AuctionHouse.GetItemKeyFromItem, location)
                 if ok and auctionKey and auctionKey.itemID == itemID then item.auctionItemKey = auctionKey end
               end
-              item.auctionItemKey = knownAuctionItemKey(item, {})
+              item.auctionItemKey = knownAuctionItemKey(item, bagAuctionKeys)
+              if link then bagAuctionKeys[link] = item.auctionItemKey end
             end
             bagItems[#bagItems + 1] = item
             bagItemsByKey[key] = item
@@ -2257,7 +2319,10 @@ local function buildTab(panel, ui)
     end
   end)
 
+  local refreshPending
   refresh = function()
+    refreshPending = false
+    nextStatusRefresh = GetTime() + 5
     refreshBagItems()
     local onlyCharacter = rebuildFilter()
     local groups = auctionGroups
@@ -2559,8 +2624,7 @@ local function buildTab(panel, ui)
       undercutScan = nil
     end
     if scanFinished or now >= nextStatusRefresh then
-      nextStatusRefresh = now + 5
-      refresh()
+      refreshTab()
     end
     if not auctionHouseOpen then return end
     if ownedReloadAt then return end
@@ -2643,12 +2707,18 @@ local function buildTab(panel, ui)
   end)
 
   refreshButton:SetScript("OnClick", function()
-    ownedQueryPending = true
-    lastMarketQuery = {}
+    if auctionHouseOpen then
+      ownedQueryPending = true
+      lastMarketQuery = {}
+    end
     refresh()
     updateMarket()
   end)
-  refreshTab = refresh
+  refreshTab = function() refreshPending = true end
+  flushTabRefresh = function()
+    if refreshPending and panel:IsVisible() then refresh() end
+  end
+  panel:HookScript("OnShow", refreshTab)
   return function()
     refresh()
   end

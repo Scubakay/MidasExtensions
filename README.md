@@ -49,6 +49,8 @@ The table and offer book use the same search results. The offer book shows when 
 
 Open the Auction House once on each character to refresh older saved listings with the exact item key used by the modern search API. Other characters' owned counts and sale status still come from their last saved snapshots.
 
+While the Auction House is closed, the tab uses saved owned listings and cached offer-book prices. **Refresh** only redraws the tab in this state. Live auction queries, Auction House item lookups, and deposit quotes resume when you open the Auction House.
+
 The scrollable offer book shows the cheapest 20 unit prices. **Units** counts the individual items offered in that row. **Supply** is the running total of units through that row, including earlier rows at the same price and your own listings. Supply sits to the left of the bars, Units appears at their start, and Unit Price has its own column with coin icons at the far right. When you switch items, the selling form fills in the lowest available unit price once. You can enter a price while waiting for results or click any row to copy its unit price. Later market refreshes preserve the price in the form. Each of your listings appears on its own row with a green bar. At each price, modern results are ordered by descending auction ID so newer listings appear above older ones. Competing listings are grouped between your rows. The colored part of each bar represents that row's units, and the gray part represents supply in earlier rows. Results without individual auction IDs, including legacy browse results, show **Age unknown**.
 
 ## Project layout
