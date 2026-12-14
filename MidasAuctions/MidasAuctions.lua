@@ -80,36 +80,6 @@ local function formatCopper(copper)
   return copperPart .. "c"
 end
 
-local function modernPriceTotal(item, amount, quantity)
-  amount, quantity = tonumber(amount) or 0, tonumber(quantity) or 1
-  if amount <= 0 or quantity <= 1 then return amount end
-
-  local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
-  if item and getItemInfo then
-    local ok, itemName, itemLink, quality, itemLevel, requiredLevel, itemClass, itemSubclass, maxStack =
-      pcall(getItemInfo, item)
-    maxStack = ok and tonumber(maxStack)
-    if maxStack and maxStack > 0 and quantity > maxStack then
-      return amount * quantity
-    end
-  end
-
-  local api = _G.MidasAPI
-  local fair
-  if item and api and type(api.GetFairPrice) == "function" then
-    local ok, result = pcall(api.GetFairPrice, item)
-    if ok then fair = tonumber(result) end
-  end
-  if fair and fair > 0 then
-    -- Older modern clients expose no unambiguous unit/lot flag. Keep the
-    -- existing Fair-price comparison as the compatibility fallback.
-    local totalUnitDistance = math.abs(math.log((amount / quantity) / fair))
-    local unitPriceDistance = math.abs(math.log(amount / fair))
-    if unitPriceDistance < totalUnitDistance then return amount * quantity end
-  end
-  return amount
-end
-
 local function requestAuctions()
   local now = GetTime()
   if not auctionHouseOpen or marketRequest or now < (ownedReloadAt or nextOwnedQuery) then return end
@@ -239,6 +209,8 @@ local function readAuction(index, ui)
   if modernAH then
     local info = C_AuctionHouse.GetOwnedAuctionInfo and C_AuctionHouse.GetOwnedAuctionInfo(index)
     if not info then return nil end
+    local sold = tonumber(info.status) == 1
+    local quantity = tonumber(info.quantity) or 1
     local itemID = info.itemKey and info.itemKey.itemID
     local item = info.itemLink or itemID
     local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
@@ -248,9 +220,13 @@ local function readAuction(index, ui)
       local ok, resolved = pcall(ui.ItemName, item)
       if ok then name = resolved end
     end
-    if not name and info.itemKey and C_AuctionHouse.GetItemKeyInfo then
+    local isCommodity
+    if (not name or (not sold and quantity > 1)) and info.itemKey and C_AuctionHouse.GetItemKeyInfo then
       local ok, keyInfo = pcall(C_AuctionHouse.GetItemKeyInfo, info.itemKey)
-      if ok and type(keyInfo) == "table" then name = keyInfo.itemName end
+      if ok and type(keyInfo) == "table" then
+        name = name or keyInfo.itemName
+        isCommodity = keyInfo.isCommodity
+      end
     end
     if not name and itemID and C_Item and C_Item.RequestLoadItemDataByID then
       pcall(C_Item.RequestLoadItemDataByID, itemID)
@@ -258,13 +234,16 @@ local function readAuction(index, ui)
     if quality == nil and itemID and C_Item and C_Item.GetItemQualityByID then
       quality = C_Item.GetItemQualityByID(itemID)
     end
-    local sold = tonumber(info.status) == 1
     local bid, buyout = tonumber(info.bidAmount) or 0, tonumber(info.buyoutAmount) or 0
-    local amount = sold and (bid > 0 and bid or buyout) or (buyout > 0 and buyout or bid)
-    local quantity = tonumber(info.quantity) or 1
-    -- Sold bidAmount is the winning total for the whole lot. Active rows can
-    -- be merged unit-price listings, so normalize those using their quantity.
-    local price = sold and amount or modernPriceTotal(info.itemLink or itemID, amount, quantity)
+    local price, unitPrice = 0, 0
+    if sold then
+      price = bid > 0 and bid or buyout
+    elseif quantity == 1 or isCommodity == false then
+      price = buyout
+      if quantity > 0 then unitPrice = math.floor(price / quantity) end
+    elseif isCommodity then
+      unitPrice, price = buyout, buyout * quantity
+    end
     return {
       name = name or (itemID and ("Item " .. itemID)) or "Unknown item",
       quality = tonumber(quality),
@@ -275,8 +254,8 @@ local function readAuction(index, ui)
       link = info.itemLink,
       marketKey = info.itemLink or itemID,
       count = quantity,
-      price = price or 0,
-      unitPrice = quantity > 0 and math.floor((price or 0) / quantity) or (price or 0),
+      price = price,
+      unitPrice = unitPrice,
       sold = sold,
       timeLeft = info.timeLeft,
       timeLeftSeconds = info.timeLeftSeconds,
@@ -285,18 +264,13 @@ local function readAuction(index, ui)
 
   if type(GetAuctionItemInfo) ~= "function" then return nil end
 
-  local name, _, count, quality, _, _, _, minBid, _, buyoutPrice, bidAmount,
+  local name, _, count, quality, _, _, _, _, _, buyoutPrice, bidAmount,
     _, _, _, _, saleStatus, itemID =
     GetAuctionItemInfo("owner", index)
 
   local sold = tonumber(saleStatus) == 1 or tonumber(count) == 0
-  local bid, buyout, startingBid = tonumber(bidAmount) or 0, tonumber(buyoutPrice) or 0, tonumber(minBid) or 0
-  local price
-  if sold then
-    price = bid > 0 and bid or buyout
-  else
-    price = buyout > 0 and buyout or (bid > 0 and bid or startingBid)
-  end
+  local bid, buyout = tonumber(bidAmount) or 0, tonumber(buyoutPrice) or 0
+  local price = sold and bid > 0 and bid or buyout
 
   local link = type(GetAuctionItemLink) == "function" and GetAuctionItemLink("owner", index) or nil
   itemID = tonumber(itemID) or (link and tonumber(link:match("|Hitem:(%d+)")))
@@ -391,7 +365,10 @@ local function confirmCancelAuction(auction)
     print("Midas Auctions: This listing is no longer available to cancel. Refresh the auction list and try again.")
     return
   end
-  local label = string.format("%d × %s (%s)", auction.count or 0, auction.name, formatCopper(auction.price))
+  local label = string.format("%d × %s", auction.count or 0, auction.name)
+  if auction.price and auction.price > 0 then
+    label = label .. " (" .. formatCopper(auction.price) .. ")"
+  end
   local warning = "The auction deposit will be forfeited."
   if cost and cost > 0 then
     warning = warning .. " Cancellation fee " .. formatCopper(cost) .. "."
@@ -1091,7 +1068,7 @@ local function buildTab(panel, ui)
   makeSortHeader("bank", "Bank", -350 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 38, true)
   makeSortHeader("ownPrice", "Unit price", -270 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
   makeSortHeader("active", "Active", -270 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, ACTIVE_COLUMN_WIDTH - 2, true)
-  makeSortHeader("net", "On Sale", -192 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
+  makeSortHeader("sale", "On Sale", -192 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
   makeSortHeader("incoming", "Sold", -114 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
   makeSortHeader("difference", "Undercut", -44 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 66, true)
   makeSortHeader("ahead", "Ahead", -TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 42, true)
@@ -2165,7 +2142,7 @@ local function buildTab(panel, ui)
     row.bank:SetWidth(38)
     row.bank:SetJustifyH("RIGHT")
     row.bank:SetWordWrap(false)
-    row.net = makeMoneyColumn(row, -192 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH)
+    row.sale = makeMoneyColumn(row, -192 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH)
     row.incoming = makeMoneyColumn(row, -114 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH)
     row.remaining = ui.Text(row, "small", "sub")
     row.remaining:SetPoint("RIGHT", -CANCEL_COLUMN_WIDTH, 0)
@@ -2374,7 +2351,7 @@ local function buildTab(panel, ui)
     local entries = {}
     local canScanUndercuts = false
     for _, group in ipairs(groups) do
-      local groupActive, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, nil
+      local groupActive, groupSale, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, nil
       local unknownSoldQuantity, soldQuantity = false, 0
       local oldestActive, lowestAuctionID
       local item = group.link or group.itemID
@@ -2400,7 +2377,7 @@ local function buildTab(panel, ui)
       }
       for _, auction in ipairs(group.auctions) do
         local gross = auction.price or 0
-        local proceeds = netProceeds(gross)
+        local proceeds = auction.sold and netProceeds(gross) or 0
         local ownPrice = not auction.sold and tonumber(auction.unitPrice) or nil
         if ownPrice and ownPrice <= 0 then ownPrice = nil end
         local quantity = auction.count or 0
@@ -2418,7 +2395,7 @@ local function buildTab(panel, ui)
           oldestActive = oldestActive or auction
           groupActive = groupActive + 1
           onSale = onSale + gross
-          groupNet = groupNet + proceeds
+          groupSale = groupSale + gross
           auctionsCount = auctionsCount + 1
           groupQuantity = groupQuantity + quantity
           local auctionID = auction.auctionID
@@ -2436,7 +2413,7 @@ local function buildTab(panel, ui)
             order = #auctionEntries + 1, quantity = quantity,
             difference = difference, ahead = ahead, uncertainAhead = uncertainAhead,
             ownPrice = ownPrice, expiresAt = auctionExpiry(auction, group),
-            net = not auction.sold and proceeds > 0 and proceeds or nil,
+            sale = not auction.sold and gross > 0 and gross or nil,
             incoming = auction.sold and proceeds > 0 and proceeds or nil,
           }
         end
@@ -2453,7 +2430,7 @@ local function buildTab(panel, ui)
           quantity = groupQuantity > 0 and groupQuantity or nil,
           ownPrice = groupOwnLow, active = groupActive > 0 and groupActive or nil,
           difference = difference, ahead = ahead, uncertainAhead = uncertainAhead,
-          net = groupNet > 0 and groupNet or nil, incoming = groupIncoming > 0 and groupIncoming or nil,
+          sale = groupSale > 0 and groupSale or nil, incoming = groupIncoming > 0 and groupIncoming or nil,
           expiresAt = auctionExpiry(oldestActive, group), timedAuction = oldestActive,
           label = group.name .. " |cff999999" .. soldLabel .. "|r",
         }
@@ -2521,7 +2498,7 @@ local function buildTab(panel, ui)
       setMoneyColumn(row.price, ownPrice)
       row.active:SetText(entry.active or "")
       setCompetition(row, entry.difference, ownPrice, entry.ahead, summary.quote, entry.uncertainAhead)
-      setMoneyColumn(row.net, entry.net)
+      setMoneyColumn(row.sale, entry.sale)
       setMoneyColumn(row.incoming, entry.incoming)
       setItemQualityColor(row.listing, (auction and auction.quality) or group.quality)
       setRowExpiry(row, auction or entry.timedAuction, group, now)
@@ -2552,7 +2529,7 @@ local function buildTab(panel, ui)
           setCompetition(row, detail.difference, detail.ownPrice, detail.ahead, summary.quote, detail.uncertainAhead)
           row.stock:SetText("")
           row.bank:SetText("")
-          setMoneyColumn(row.net, detail.net)
+          setMoneyColumn(row.sale, detail.sale)
           setMoneyColumn(row.incoming, detail.incoming)
           setRowExpiry(row, auction, group, now)
         end
