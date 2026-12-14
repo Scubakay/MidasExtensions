@@ -21,7 +21,7 @@ While the Auction House is open, click the red **×** at the far right of one of
 
 Click any auction table header to sort, and click it again to reverse the order. Amounts start highest first, and **Time left** starts with the soonest expiry. The arrow shows the current direction. In grouped view, the item groups move together and expanded auctions stay under their group. **Undercut** sorts by the signed price difference, **Ahead** sorts by the number of units ahead, and missing values stay at the bottom.
 
-The auctions table shows the current character's bag count under **Stock** and personal bank count under **Bank**. Click either header to sort by that count. Zero counts and unavailable counts appear as blank cells.
+The auctions table shows the current character's bag count under **Bags** and personal bank count under **Bank**. Click either header to sort by that count. Zero counts and unavailable counts appear as blank cells. **Active** counts open auctions, and the **Sold** column shows proceeds awaiting collection. Grouped **Item** labels show the number of units sold. A plus sign means some sold quantities are missing from the snapshot.
 
 The last column, **Time left**, counts down to expiry for active auctions and to the payout for sold auctions when the client supplies that timer. The countdown uses the saved snapshot even while the Auction House is closed. Sold auctions and groups containing sales sort first in ascending order and last in descending order. Group rows use the earliest recorded expiry across their active auctions. Click **+** to see each auction's time, including sold payouts. The cell is blank when no countdown is available. A **≤** prefix marks a countdown based on the upper end of an active auction's time band.
 

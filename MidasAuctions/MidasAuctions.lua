@@ -4,6 +4,7 @@ local ROW_HEIGHT = 24
 local GROUP_HEIGHT = 24
 local TIME_COLUMN_WIDTH = 62
 local CANCEL_COLUMN_WIDTH = 18
+local ACTIVE_COLUMN_WIDTH = 44
 local TIME_BAND_MAX = { 30 * 60, 2 * 3600, 12 * 3600, 48 * 3600 }
 local refreshTab
 local scanRevision = 0
@@ -223,12 +224,6 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     handleMarketEvent(event, ...)
   end
 end)
-
-local function money(ui, copper)
-  copper = tonumber(copper) or 0
-  if copper <= 0 then return "" end
-  return ui.Money(copper)
-end
 
 local function auctionCount()
   if modernAH then
@@ -1091,14 +1086,15 @@ local function buildTab(panel, ui)
   end
   makeSortHeader("quantity", "Qty", 16, 44, true, true)
   makeSortHeader("item", "Item", 74, 48, false, true)
-  local characterHeader = makeSortHeader("character", "Character", -430 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 66)
-  makeSortHeader("ownPrice", "Your low", -350 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
-  makeSortHeader("difference", "Undercut", -280 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 66, true)
-  makeSortHeader("ahead", "Ahead", -236 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 42, true)
-  makeSortHeader("bags", "Stock", -196 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 38, true)
-  makeSortHeader("bank", "Bank", -156 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 38, true)
-  makeSortHeader("net", "On Sale", -78 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
-  makeSortHeader("incoming", "Incoming", -TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
+  local characterHeader = makeSortHeader("character", "Character", -430 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 66)
+  makeSortHeader("bags", "Bags", -390 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 38, true)
+  makeSortHeader("bank", "Bank", -350 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 38, true)
+  makeSortHeader("ownPrice", "Unit price", -270 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
+  makeSortHeader("active", "Active", -270 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, ACTIVE_COLUMN_WIDTH - 2, true)
+  makeSortHeader("net", "On Sale", -192 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
+  makeSortHeader("incoming", "Sold", -114 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
+  makeSortHeader("difference", "Undercut", -44 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 66, true)
+  makeSortHeader("ahead", "Ahead", -TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 42, true)
   makeSortHeader("expiresAt", "Time left", -CANCEL_COLUMN_WIDTH, TIME_COLUMN_WIDTH - 4)
 
   local bookHost = CreateFrame("Frame", nil, rightPane)
@@ -2089,6 +2085,31 @@ local function buildTab(panel, ui)
   end
 
   local expandedAuctions = {}
+  local function makeMoneyColumn(row, offset)
+    local text = ui.Text(row, "small", "text")
+    text:SetPoint("RIGHT", row, "RIGHT", offset, 0)
+    text:SetWidth(76)
+    text:SetJustifyH("RIGHT")
+    text:SetWordWrap(false)
+    return text
+  end
+  local function setMoneyColumn(column, copper)
+    copper = math.floor(tonumber(copper) or 0)
+    if copper <= 0 then
+      column:SetText("")
+    elseif copper < 100 then
+      column:SetText(string.format("|cffcd7f50%dc|r", copper))
+    elseif copper < 10000 then
+      column:SetText(string.format("|cffc0c0c0%ds|r |cffcd7f50%02dc|r",
+        math.floor(copper / 100), copper % 100))
+    else
+      local gold = math.floor(copper / 10000)
+      local silver = math.floor(copper / 100) % 100
+      column:SetText(string.format("|cffffd100%dg|r |cffc0c0c0%02ds|r |cffcd7f50%02dc|r",
+        gold, silver, copper % 100))
+    end
+  end
+
   local function makeRow(index)
     local row = CreateFrame("Button", nil, content)
     row:SetHeight(ROW_HEIGHT)
@@ -2111,46 +2132,41 @@ local function buildTab(panel, ui)
     row.icon:SetPoint("LEFT", row, "LEFT", 59, 0)
     row.listing = ui.Text(row, "small", "text", "medium")
     row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
-    row.listing:SetPoint("RIGHT", row, "RIGHT", -500 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+    row.listing:SetPoint("RIGHT", row, "RIGHT", -500 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.listing:SetJustifyH("LEFT")
     row.listing:SetWordWrap(false)
     row.character = ui.Text(row, "tiny", "sub")
-    row.character:SetPoint("RIGHT", row, "RIGHT", -430 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+    row.character:SetPoint("RIGHT", row, "RIGHT", -430 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.character:SetWidth(66)
     row.character:SetJustifyH("RIGHT")
 
-    row.price = ui.Text(row, "small", "teal")
-    row.price:SetPoint("RIGHT", row, "RIGHT", -350 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
-    row.price:SetWidth(76)
-    row.price:SetJustifyH("RIGHT")
+    row.price = makeMoneyColumn(row, -270 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH)
+    row.active = ui.Text(row, "small", "text")
+    row.active:SetPoint("RIGHT", row, "RIGHT", -270 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+    row.active:SetWidth(ACTIVE_COLUMN_WIDTH - 2)
+    row.active:SetJustifyH("RIGHT")
     row.current = ui.Text(row, "small", "text")
-    row.current:SetPoint("RIGHT", row, "RIGHT", -280 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+    row.current:SetPoint("RIGHT", row, "RIGHT", -44 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.current:SetWidth(66)
     row.current:SetJustifyH("RIGHT")
     row.current:SetWordWrap(false)
     row.ahead = ui.Text(row, "small", "sub")
-    row.ahead:SetPoint("RIGHT", row, "RIGHT", -236 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+    row.ahead:SetPoint("RIGHT", row, "RIGHT", -TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.ahead:SetWidth(42)
     row.ahead:SetJustifyH("RIGHT")
     row.ahead:SetWordWrap(false)
     row.stock = ui.Text(row, "tiny", "sub")
-    row.stock:SetPoint("RIGHT", row, "RIGHT", -196 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+    row.stock:SetPoint("RIGHT", row, "RIGHT", -390 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.stock:SetWidth(38)
     row.stock:SetJustifyH("RIGHT")
     row.stock:SetWordWrap(false)
     row.bank = ui.Text(row, "tiny", "sub")
-    row.bank:SetPoint("RIGHT", row, "RIGHT", -156 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+    row.bank:SetPoint("RIGHT", row, "RIGHT", -350 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.bank:SetWidth(38)
     row.bank:SetJustifyH("RIGHT")
     row.bank:SetWordWrap(false)
-    row.net = ui.Text(row, "small", "green")
-    row.net:SetPoint("RIGHT", row, "RIGHT", -78 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
-    row.net:SetWidth(76)
-    row.net:SetJustifyH("RIGHT")
-    row.incoming = ui.Text(row, "small", "green")
-    row.incoming:SetPoint("RIGHT", row, "RIGHT", -TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
-    row.incoming:SetWidth(76)
-    row.incoming:SetJustifyH("RIGHT")
+    row.net = makeMoneyColumn(row, -192 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH)
+    row.incoming = makeMoneyColumn(row, -114 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH)
     row.remaining = ui.Text(row, "small", "sub")
     row.remaining:SetPoint("RIGHT", -CANCEL_COLUMN_WIDTH, 0)
     row.remaining:SetWidth(TIME_COLUMN_WIDTH - 4)
@@ -2358,7 +2374,8 @@ local function buildTab(panel, ui)
     local entries = {}
     local canScanUndercuts = false
     for _, group in ipairs(groups) do
-      local groupActive, groupSold, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, 0, nil
+      local groupActive, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, nil
+      local hasSales, unknownSoldQuantity, soldQuantity = false, false, 0
       local oldestActive, lowestAuctionID
       local item = group.link or group.itemID
       local bags, bank
@@ -2385,7 +2402,12 @@ local function buildTab(panel, ui)
         if ownPrice and ownPrice <= 0 then ownPrice = nil end
         local quantity = auction.count or 0
         if auction.sold then
-          groupSold = groupSold + 1
+          hasSales = true
+          if quantity > 0 then
+            soldQuantity = soldQuantity + quantity
+          else
+            unknownSoldQuantity = true
+          end
           groupIncoming = groupIncoming + proceeds
           incoming = incoming + proceeds
           soldAuctions = soldAuctions + 1
@@ -2407,6 +2429,7 @@ local function buildTab(panel, ui)
           local difference, ahead, uncertainAhead = competingPosition(quote, ownPrice, auction.auctionID)
           entries[#entries + 1] = {
             summary = summary, auction = auction, sold = auction.sold == true,
+            active = not auction.sold and 1 or nil,
             order = #entries + 1, quantity = quantity,
             difference = difference, ahead = ahead, uncertainAhead = uncertainAhead,
             ownPrice = ownPrice, expiresAt = auctionExpiry(auction, group),
@@ -2418,13 +2441,17 @@ local function buildTab(panel, ui)
       if key and groupOwnLow then canScanUndercuts = true end
       if groupAuctions then
         local difference, ahead, uncertainAhead = competingPosition(quote, groupOwnLow, lowestAuctionID)
+        local soldLabel = soldQuantity .. " sold"
+        if unknownSoldQuantity then
+          soldLabel = soldQuantity > 0 and (soldQuantity .. "+ sold") or "sold"
+        end
         entries[#entries + 1] = {
-          summary = summary, sold = groupSold > 0, order = #entries + 1,
-          quantity = groupQuantity, ownPrice = groupOwnLow,
+          summary = summary, sold = hasSales, order = #entries + 1,
+          quantity = groupQuantity, ownPrice = groupOwnLow, active = groupActive > 0 and groupActive or nil,
           difference = difference, ahead = ahead, uncertainAhead = uncertainAhead,
           net = groupNet > 0 and groupNet or nil, incoming = groupIncoming > 0 and groupIncoming or nil,
           expiresAt = auctionExpiry(oldestActive, group), timedAuction = oldestActive,
-          label = group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r",
+          label = group.name .. " |cff999999" .. soldLabel .. "|r",
         }
       end
     end
@@ -2480,21 +2507,19 @@ local function buildTab(panel, ui)
       row.character:SetShown(not onlyCharacter)
       row.listing:ClearAllPoints()
       row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
-      row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+      row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
       row.listing:SetText(label)
       row.quantity:SetText((auction or quantity > 0) and (tostring(quantity) .. " x") or "")
       row.stock:SetText(summary.bags and summary.bags > 0 and summary.bags or "")
       row.bank:SetText(summary.bank and summary.bank > 0 and summary.bank or "")
       row.icon:SetTexture(summary.icon)
       row.icon:SetShown(summary.icon ~= nil)
-      row.price:SetText(money(ui, ownPrice))
+      setMoneyColumn(row.price, ownPrice)
+      row.active:SetText(entry.active or "")
       setCompetition(row, entry.difference, ownPrice, entry.ahead, summary.quote, entry.uncertainAhead)
-      row.net:SetText(money(ui, entry.net))
-      row.incoming:SetText(money(ui, entry.incoming))
+      setMoneyColumn(row.net, entry.net)
+      setMoneyColumn(row.incoming, entry.incoming)
       setItemQualityColor(row.listing, (auction and auction.quality) or group.quality)
-      setColor(row.price, "teal")
-      setColor(row.net, "text")
-      setColor(row.incoming, "text")
       setRowExpiry(row, auction or entry.timedAuction, group, now)
       row.expand:SetShown(not auction and #group.auctions > 1)
       row.expand.text:SetText(showDetails and "−" or "+")
@@ -2515,19 +2540,20 @@ local function buildTab(panel, ui)
           row.quantity:SetText(tostring(auction.count or 0) .. " x")
           row.listing:ClearAllPoints()
           row.listing:SetPoint("LEFT", row.icon, "RIGHT", 12, 0)
-          row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+          row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
           row.listing:SetText(auction.sold and "Sold" or ("Auction " .. i))
           setColor(row.listing, "sub")
           local ownPrice = not auction.sold and tonumber(auction.unitPrice) or nil
           if ownPrice and ownPrice <= 0 then ownPrice = nil end
-          row.price:SetText(money(ui, ownPrice))
+          setMoneyColumn(row.price, ownPrice)
+          row.active:SetText(auction.sold and "" or "1")
           local difference, ahead, uncertainAhead = competingPosition(summary.quote, ownPrice, auction.auctionID)
           setCompetition(row, difference, ownPrice, ahead, summary.quote, uncertainAhead)
           row.stock:SetText("")
           row.bank:SetText("")
-          local proceeds = money(ui, netProceeds(auction.price))
-          row.net:SetText(not auction.sold and proceeds or "")
-          row.incoming:SetText(auction.sold and proceeds or "")
+          local proceeds = netProceeds(auction.price)
+          setMoneyColumn(row.net, not auction.sold and proceeds or nil)
+          setMoneyColumn(row.incoming, auction.sold and proceeds or nil)
           setRowExpiry(row, auction, group, now)
         end
       end
