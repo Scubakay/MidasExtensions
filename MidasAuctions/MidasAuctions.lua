@@ -1638,9 +1638,9 @@ local function buildTab(panel, ui)
   local nextStatusRefresh = 0
   local selectedCharacters
   local filterButton = ui.Button(leftPane, "Characters: All", 140, 24)
-  filterButton:SetPoint("TOPRIGHT", leftPane, "TOPRIGHT", -14, -1)
+  filterButton:SetPoint("TOPLEFT", leftPane, "TOPLEFT", 4, -1)
   local scanUndercuts = ui.Button(leftPane, "Scan undercuts", 128, 24)
-  scanUndercuts:SetPoint("TOPLEFT", leftPane, "TOPLEFT", 4, -1)
+  scanUndercuts:SetPoint("TOPRIGHT", leftPane, "TOPRIGHT", -14, -1)
   local groupAuctions = not MidasAuctionsDB or MidasAuctionsDB.groupAuctions ~= false
   local groupToggle = ui.Checkbox(leftPane, "Group auctions", function(checked)
     if not MidasAuctionsDB then MidasAuctionsDB = {} end
@@ -1651,7 +1651,7 @@ local function buildTab(panel, ui)
       refresh()
     end
   end)
-  groupToggle:SetPoint("RIGHT", filterButton, "LEFT", -10, 0)
+  groupToggle:SetPoint("LEFT", filterButton, "RIGHT", 10, 0)
   groupToggle:SetChecked(groupAuctions)
   local filterMenu = CreateFrame("Frame", nil, panel, "BackdropTemplate")
   filterMenu:SetFrameStrata("DIALOG")
