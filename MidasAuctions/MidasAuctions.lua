@@ -3,6 +3,7 @@ local MODULE_NAME = "Auctions"
 local ROW_HEIGHT = 24
 local GROUP_HEIGHT = 24
 local TIME_COLUMN_WIDTH = 62
+local CANCEL_COLUMN_WIDTH = 18
 local TIME_BAND_MAX = { 30 * 60, 2 * 3600, 12 * 3600, 48 * 3600 }
 local refreshTab
 local scanRevision = 0
@@ -15,6 +16,8 @@ local interfaceVersion = GetBuildInfo and select(4, GetBuildInfo()) or 0
 local foreverClient = interfaceVersion >= 16000 and interfaceVersion < 17000
 local foreverDepositRates = { 5, 20, 60 }
 local auctionHouseOpen = false
+local legacyAuctionIndices = {}
+local cancelDialog = "MIDAS_AUCTIONS_CONFIRM_CANCEL"
 local auctionCut = 0.05
 local captureAuctions
 local updateMarket
@@ -171,6 +174,8 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     end
   elseif event == "AUCTION_HOUSE_CLOSED" then
     auctionHouseOpen = false
+    legacyAuctionIndices = {}
+    if StaticPopup_Hide then StaticPopup_Hide(cancelDialog) end
     ownedQueryPending = false
     marketRequest, postingGroup, postedRefreshes = nil, nil, {}
     undercutScan = nil
@@ -313,6 +318,7 @@ local function readAuction(index, ui)
       unitPrice = (tonumber(count) or 0) > 0 and math.floor((tonumber(price) or 0) / tonumber(count))
         or (tonumber(price) or 0),
     sold = sold,
+    bidAmount = bid,
     timeLeft = type(GetAuctionItemTimeLeft) == "function" and GetAuctionItemTimeLeft("owner", index) or nil,
   }
 end
@@ -321,6 +327,70 @@ local function currentCharacter()
   local name = UnitName and UnitName("player") or "Unknown"
   local realm = GetRealmName and GetRealmName() or "Unknown realm"
   return tostring(name) .. " - " .. tostring(realm), tostring(name), tostring(realm)
+end
+
+local function cancelTarget(auction)
+  if not auctionHouseOpen or auction.sold or auction.characterKey ~= currentCharacter() then return end
+  if modernAH then
+    local id = auction.auctionID
+    if id and id > 0 and C_AuctionHouse.CancelAuction and C_AuctionHouse.CanCancelAuction
+      and C_AuctionHouse.CanCancelAuction(id) then
+      local cost = C_AuctionHouse.GetCancelCost and C_AuctionHouse.GetCancelCost(id)
+      return id, tonumber(cost)
+    end
+    return
+  end
+
+  local index = legacyAuctionIndices[auction]
+  if not index or not CancelAuction or not CanCancelAuction or not CanCancelAuction(index) then return end
+  local live = readAuction(index)
+  if not live or live.sold or live.key ~= auction.key or live.count ~= auction.count
+    or live.price ~= auction.price or live.bidAmount ~= auction.bidAmount then return end
+  local rate = tonumber(AUCTION_CANCEL_COST)
+  return index, rate and math.floor(live.bidAmount * rate / 100)
+end
+
+if StaticPopupDialogs then
+  StaticPopupDialogs[cancelDialog] = {
+    text = "Cancel your auction for %s?\n%s",
+    button1 = "Cancel auction",
+    button2 = "Keep auction",
+    timeout = 0,
+    hideOnEscape = true,
+    showAlert = true,
+    OnAccept = function(_, data)
+      local target, cost = cancelTarget(data.auction)
+      if target ~= data.target or cost ~= data.cost then
+        print("Midas Auctions: This listing changed. Choose it again from the refreshed auction list.")
+        return
+      end
+      if modernAH then
+        C_AuctionHouse.CancelAuction(target)
+      else
+        -- Owner indices can shift after a cancellation.
+        legacyAuctionIndices = {}
+        CancelAuction(target)
+      end
+      ownedQueryPending = true
+      if refreshTab then refreshTab() end
+    end,
+  }
+end
+
+local function confirmCancelAuction(auction)
+  local target, cost = cancelTarget(auction)
+  if not target then
+    print("Midas Auctions: This listing is no longer available to cancel. Refresh the auction list and try again.")
+    return
+  end
+  local label = string.format("%d × %s (%s)", auction.count or 0, auction.name, formatCopper(auction.price))
+  local warning = "The auction deposit will be forfeited."
+  if cost and cost > 0 then
+    warning = warning .. " Cancellation fee " .. formatCopper(cost) .. "."
+  elseif cost == nil then
+    warning = warning .. " A cancellation fee may also apply."
+  end
+  StaticPopup_Show(cancelDialog, label, warning, { auction = auction, target = target, cost = cost })
 end
 
 local function playerFaction()
@@ -363,6 +433,7 @@ local function remainingText(expires, estimated, now, sold)
 end
 
 captureAuctions = function()
+  legacyAuctionIndices = {}
   if not MidasAuctionsDB then MidasAuctionsDB = {} end
   if type(MidasAuctionsDB.characters) ~= "table" then MidasAuctionsDB.characters = {} end
   local key, name, realm = currentCharacter()
@@ -374,6 +445,7 @@ captureAuctions = function()
     if auction then
       auction.characterKey, auction.characterName = key, name
       snapshot.auctions[#snapshot.auctions + 1] = auction
+      if not modernAH then legacyAuctionIndices[auction] = i end
     end
   end
   MidasAuctionsDB.characters[key] = snapshot
@@ -958,15 +1030,15 @@ local function buildTab(panel, ui)
   end
   makeSortHeader("quantity", "Qty", 16, 44, true, true)
   makeSortHeader("item", "Item", 74, 48, false, true)
-  local characterHeader = makeSortHeader("character", "Character", -430 - TIME_COLUMN_WIDTH, 66)
-  makeSortHeader("ownPrice", "Your low", -350 - TIME_COLUMN_WIDTH, 76, true)
-  makeSortHeader("difference", "Undercut", -280 - TIME_COLUMN_WIDTH, 66, true)
-  makeSortHeader("ahead", "Ahead", -236 - TIME_COLUMN_WIDTH, 42, true)
-  makeSortHeader("bags", "Stock", -196 - TIME_COLUMN_WIDTH, 38, true)
-  makeSortHeader("bank", "Bank", -156 - TIME_COLUMN_WIDTH, 38, true)
-  makeSortHeader("net", "On Sale", -78 - TIME_COLUMN_WIDTH, 76, true)
-  makeSortHeader("incoming", "Incoming", -TIME_COLUMN_WIDTH, 76, true)
-  makeSortHeader("expiresAt", "Time left", 0, TIME_COLUMN_WIDTH - 4)
+  local characterHeader = makeSortHeader("character", "Character", -430 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 66)
+  makeSortHeader("ownPrice", "Your low", -350 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
+  makeSortHeader("difference", "Undercut", -280 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 66, true)
+  makeSortHeader("ahead", "Ahead", -236 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 42, true)
+  makeSortHeader("bags", "Stock", -196 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 38, true)
+  makeSortHeader("bank", "Bank", -156 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 38, true)
+  makeSortHeader("net", "On Sale", -78 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
+  makeSortHeader("incoming", "Incoming", -TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
+  makeSortHeader("expiresAt", "Time left", -CANCEL_COLUMN_WIDTH, TIME_COLUMN_WIDTH - 4)
 
   local bookHost = CreateFrame("Frame", nil, rightPane)
   bookHost:SetAllPoints(rightPane)
@@ -1941,48 +2013,48 @@ local function buildTab(panel, ui)
     row.icon:SetPoint("LEFT", row, "LEFT", 59, 0)
     row.listing = ui.Text(row, "small", "text", "medium")
     row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
-    row.listing:SetPoint("RIGHT", row, "RIGHT", -500 - TIME_COLUMN_WIDTH, 0)
+    row.listing:SetPoint("RIGHT", row, "RIGHT", -500 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.listing:SetJustifyH("LEFT")
     row.listing:SetWordWrap(false)
     row.character = ui.Text(row, "tiny", "sub")
-    row.character:SetPoint("RIGHT", row, "RIGHT", -430 - TIME_COLUMN_WIDTH, 0)
+    row.character:SetPoint("RIGHT", row, "RIGHT", -430 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.character:SetWidth(66)
     row.character:SetJustifyH("RIGHT")
 
     row.price = ui.Text(row, "small", "teal")
-    row.price:SetPoint("RIGHT", row, "RIGHT", -350 - TIME_COLUMN_WIDTH, 0)
+    row.price:SetPoint("RIGHT", row, "RIGHT", -350 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.price:SetWidth(76)
     row.price:SetJustifyH("RIGHT")
     row.current = ui.Text(row, "small", "text")
-    row.current:SetPoint("RIGHT", row, "RIGHT", -280 - TIME_COLUMN_WIDTH, 0)
+    row.current:SetPoint("RIGHT", row, "RIGHT", -280 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.current:SetWidth(66)
     row.current:SetJustifyH("RIGHT")
     row.current:SetWordWrap(false)
     row.ahead = ui.Text(row, "small", "sub")
-    row.ahead:SetPoint("RIGHT", row, "RIGHT", -236 - TIME_COLUMN_WIDTH, 0)
+    row.ahead:SetPoint("RIGHT", row, "RIGHT", -236 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.ahead:SetWidth(42)
     row.ahead:SetJustifyH("RIGHT")
     row.ahead:SetWordWrap(false)
     row.stock = ui.Text(row, "tiny", "sub")
-    row.stock:SetPoint("RIGHT", row, "RIGHT", -196 - TIME_COLUMN_WIDTH, 0)
+    row.stock:SetPoint("RIGHT", row, "RIGHT", -196 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.stock:SetWidth(38)
     row.stock:SetJustifyH("RIGHT")
     row.stock:SetWordWrap(false)
     row.bank = ui.Text(row, "tiny", "sub")
-    row.bank:SetPoint("RIGHT", row, "RIGHT", -156 - TIME_COLUMN_WIDTH, 0)
+    row.bank:SetPoint("RIGHT", row, "RIGHT", -156 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.bank:SetWidth(38)
     row.bank:SetJustifyH("RIGHT")
     row.bank:SetWordWrap(false)
     row.net = ui.Text(row, "small", "green")
-    row.net:SetPoint("RIGHT", row, "RIGHT", -78 - TIME_COLUMN_WIDTH, 0)
+    row.net:SetPoint("RIGHT", row, "RIGHT", -78 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.net:SetWidth(76)
     row.net:SetJustifyH("RIGHT")
     row.incoming = ui.Text(row, "small", "green")
-    row.incoming:SetPoint("RIGHT", row, "RIGHT", -TIME_COLUMN_WIDTH, 0)
+    row.incoming:SetPoint("RIGHT", row, "RIGHT", -TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.incoming:SetWidth(76)
     row.incoming:SetJustifyH("RIGHT")
     row.remaining = ui.Text(row, "small", "sub")
-    row.remaining:SetPoint("RIGHT", 0, 0)
+    row.remaining:SetPoint("RIGHT", -CANCEL_COLUMN_WIDTH, 0)
     row.remaining:SetWidth(TIME_COLUMN_WIDTH - 4)
     row.remaining:SetJustifyH("RIGHT")
     local expand = ui.Button(row, "", 14, 16)
@@ -1992,6 +2064,12 @@ local function buildTab(panel, ui)
       refresh()
     end)
     row.expand = expand
+    row.cancel = ui.Button(row, "×", 14, 16)
+    row.cancel:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+    ui.HelpTip(row.cancel, "Cancel auction", { "Opens a confirmation for this listing." })
+    row.cancel:SetScript("OnClick", function()
+      if row.cancelAuction then confirmCancelAuction(row.cancelAuction) end
+    end)
     row:SetScript("OnEnter", function(self)
       if self.link or self.itemID then ui.ShowItemTip(self, self.link or self.itemID) end
     end)
@@ -2007,21 +2085,45 @@ local function buildTab(panel, ui)
     return row
   end
 
+  local function setRowCancel(row, auction, ownCharacter)
+    row.cancelAuction = nil
+    if auctionHouseOpen and ownCharacter and auction and not auction.sold
+      and StaticPopup_Show and StaticPopupDialogs and StaticPopupDialogs[cancelDialog] then
+      if modernAH then
+        if auction.auctionID and auction.auctionID > 0 and C_AuctionHouse.CancelAuction
+          and C_AuctionHouse.CanCancelAuction then
+          row.cancelAuction = auction
+        end
+      elseif legacyAuctionIndices[auction] and CancelAuction and CanCancelAuction then
+        row.cancelAuction = auction
+      end
+    end
+    row.cancel:SetShown(row.cancelAuction ~= nil)
+  end
+
   local function setRowExpiry(row, auction, group, now)
     row.expiresAt, row.estimatedExpiry = auctionExpiry(auction, group)
     row.sold = auction and auction.sold
     row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold))
   end
-  local function setPressureColor(text, value, yellowThrough, redAt)
+  local pressureYellow = { 1, 0.82, 0.2 }
+  local function setPressureColor(text, value, yellowAt, redAt)
     if value == nil then
       setColor(text, "muted")
     elseif value <= 0 then
       setColor(text, "green")
     else
-      local blend = math.max(0, math.min(1, (value - yellowThrough) / (redAt - yellowThrough)))
-      local red = colors.red
-      text:SetTextColor(1 + (red[1] - 1) * blend,
-        0.82 + (red[2] - 0.82) * blend, 0.2 + (red[3] - 0.2) * blend, 1)
+      local from, to, blend
+      if value <= yellowAt then
+        from, to, blend = colors.green, pressureYellow, value / yellowAt
+      else
+        from, to = pressureYellow, colors.red
+        blend = math.min(1, (value - yellowAt) / (redAt - yellowAt))
+      end
+      text:SetTextColor(
+        from[1] + (to[1] - from[1]) * blend,
+        from[2] + (to[2] - from[2]) * blend,
+        from[3] + (to[3] - from[3]) * blend, 1)
     end
   end
 
@@ -2279,7 +2381,7 @@ local function buildTab(panel, ui)
       row.character:SetShown(not onlyCharacter)
       row.listing:ClearAllPoints()
       row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
-      row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
+      row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
       row.listing:SetText(label)
       row.quantity:SetText((auction or quantity > 0) and (tostring(quantity) .. " x") or "")
       row.stock:SetText(summary.bags and summary.bags > 0 and summary.bags or "")
@@ -2297,6 +2399,7 @@ local function buildTab(panel, ui)
       setRowExpiry(row, auction or entry.timedAuction, group, now)
       row.expand:SetShown(not auction and #group.auctions > 1)
       row.expand.text:SetText(showDetails and "−" or "+")
+      setRowCancel(row, auction or (#group.auctions == 1 and group.auctions[1]), group.characterKey == characterKey)
 
       if showDetails then
         for i = 1, #group.auctions do
@@ -2307,12 +2410,13 @@ local function buildTab(panel, ui)
           row.group = group
           row.selection:Hide()
           row.expand:Hide()
+          setRowCancel(row, auction, group.characterKey == characterKey)
           row.icon:Hide()
           row.character:Hide()
           row.quantity:SetText(tostring(auction.count or 0) .. " x")
           row.listing:ClearAllPoints()
           row.listing:SetPoint("LEFT", row.icon, "RIGHT", 12, 0)
-          row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
+          row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
           row.listing:SetText(auction.sold and "Sold" or ("Auction " .. i))
           setColor(row.listing, "sub")
           local ownPrice = not auction.sold and tonumber(auction.unitPrice) or nil

@@ -17,6 +17,8 @@ The tab uses `MidasAPI.RegisterModule` (module API v4) and `MidasAPI.UI` for its
 
 Uncheck **Group auctions** next to the character selector to show one row per auction, with its own quantity, unit price, proceeds, and time left. Check it to restore the expandable item groups. Grouping is enabled by default, and the addon remembers your choice across sessions.
 
+While the Auction House is open, click **×** at the far right of one of your character's active listings to cancel it. Expand a group with multiple listings first. The confirmation shows which listing will be canceled, warns that the deposit is forfeited, and shows any cancellation fee the client provides.
+
 Click any auction table header to sort, and click it again to reverse the order. Amounts start highest first, and **Time left** starts with the soonest expiry. The arrow shows the current direction. In grouped view, the item groups move together and expanded auctions stay under their group. **Undercut** sorts by the signed price difference, **Ahead** sorts by the number of units ahead, and missing values stay at the bottom.
 
 The auctions table shows the current character's bag count under **Stock** and personal bank count under **Bank**. Click either header to sort by that count. Zero counts and unavailable counts appear as blank cells.
@@ -41,7 +43,7 @@ With the Auction House open, click **Scan undercuts** to check competing prices 
 
 Between manual scans, the selected item becomes eligible for a refresh every 5 seconds while the Auction House and Auctions tab are open. The addon sends one market search at a time with at least 1.5 seconds between searches. On the modern Auction House, owned listings and market searches can refresh while Midas waits for a full market snapshot. Market searches pause during Midas quick and price scans because those use the search interface. Legacy requests still wait during scans. The addon also rechecks your owned list about every 10 seconds while the tab is visible.
 
-**Undercut** is green when your price is tied for cheapest or lower, yellow for a price cut up to 2% of your unit price, and shades toward red at 10%. **Ahead** is green at zero units, yellow for 1–5, and shades toward red at 25 units.
+**Undercut** blends from green at no undercut through yellow at 2% below your unit price to red at 10% or more. **Ahead** uses the same gradient, with green at zero units, yellow at 5, and red at 25 or more.
 
 The table and offer book use the same search results. The offer book shows when the selected item was checked, and results become stale after 20 seconds. Legacy searches show the first matching page and mark incomplete results as partial. **Refresh** prioritizes a fresh check for the selected item and requests the owned list as soon as the query cooldown allows. Market prices are cached for display when the Auction House closes.
 
