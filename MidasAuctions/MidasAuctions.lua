@@ -340,7 +340,7 @@ local function auctionClock()
 end
 
 local function auctionExpiry(auction, group)
-  if not group.capturedAt or group.capturedAt <= 0 then return end
+  if not auction or not group.capturedAt or group.capturedAt <= 0 then return end
   local seconds = tonumber(auction.timeLeftSeconds)
   if seconds and seconds >= 0 then return group.capturedAt + seconds, false end
   if auction.sold then return end
@@ -351,7 +351,7 @@ local function auctionExpiry(auction, group)
 end
 
 local function remainingText(expires, estimated, now, sold)
-  if not expires then return "—" end
+  if not expires then return "" end
   local seconds = math.max(0, math.ceil(expires - now))
   if seconds == 0 then return sold and "Due" or "Elapsed" end
   local prefix = estimated and "≤" or ""
@@ -1973,7 +1973,7 @@ local function buildTab(panel, ui)
 
   local function setRowExpiry(row, auction, group, now)
     row.expiresAt, row.estimatedExpiry = auctionExpiry(auction, group)
-    row.sold = auction.sold
+    row.sold = auction and auction.sold
     row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold))
   end
   local function setCompetition(row, difference, ahead, quote)
@@ -1983,13 +1983,13 @@ local function buildTab(panel, ui)
       local status = quoteStatus(quote)
       if status == "Stale" or status == "Cached" then marker = marker .. "~" end
     end
-    local deltaText = "—"
+    local deltaText = ""
     if difference then
       local sign = difference > 0 and "+" or difference < 0 and "-" or ""
       deltaText = sign .. formatCopper(math.abs(difference)) .. marker
     end
     row.current:SetText(deltaText)
-    row.ahead:SetText(ahead and (tostring(ahead) .. marker) or "—")
+    row.ahead:SetText(ahead and (tostring(ahead) .. marker) or "")
     setColor(row.current, difference and (difference < 0 and "red" or difference > 0 and "green" or "muted") or "muted")
   end
   local lastCountdown
@@ -2107,6 +2107,7 @@ local function buildTab(panel, ui)
     local canScanUndercuts = false
     for _, group in ipairs(groups) do
       local groupActive, groupSold, groupNet, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, 0, nil
+      local oldestActive
       local item = group.link or group.itemID
       local bags, bank
       if group.characterKey == characterKey and item and getItemCount then
@@ -2137,6 +2138,8 @@ local function buildTab(panel, ui)
           incoming = incoming + proceeds
           soldAuctions = soldAuctions + 1
         else
+          -- Within the active listings, auctions are already ordered by expiry.
+          oldestActive = oldestActive or auction
           groupActive = groupActive + 1
           onSale = onSale + gross
           groupNet = groupNet + proceeds
@@ -2166,7 +2169,7 @@ local function buildTab(panel, ui)
           quantity = groupQuantity, ownPrice = groupOwnLow,
           difference = difference, ahead = ahead,
           net = groupNet > 0 and groupNet or nil, incoming = groupIncoming > 0 and groupIncoming or nil,
-          expiresAt = auctionExpiry(group.auctions[1], group),
+          expiresAt = auctionExpiry(oldestActive, group), timedAuction = oldestActive,
           label = group.name .. " |cff999999" .. groupActive .. " active, " .. groupSold .. " sold|r",
         }
       end
@@ -2226,8 +2229,8 @@ local function buildTab(panel, ui)
       row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - TIME_COLUMN_WIDTH, 0)
       row.listing:SetText(label)
       row.quantity:SetText((auction or quantity > 0) and (tostring(quantity) .. " x") or "")
-      row.stock:SetText(summary.bags or "—")
-      row.bank:SetText(summary.bank or "—")
+      row.stock:SetText(summary.bags and summary.bags > 0 and summary.bags or "")
+      row.bank:SetText(summary.bank and summary.bank > 0 and summary.bank or "")
       row.icon:SetTexture(summary.icon)
       row.icon:SetShown(summary.icon ~= nil)
       row.price:SetText(money(ui, ownPrice))
@@ -2238,7 +2241,7 @@ local function buildTab(panel, ui)
       setColor(row.price, "teal")
       setColor(row.net, "text")
       setColor(row.incoming, "text")
-      setRowExpiry(row, auction or group.auctions[1], group, now)
+      setRowExpiry(row, auction or entry.timedAuction, group, now)
       row.expand:SetShown(not auction and #group.auctions > 1)
       row.expand.text:SetText(showDetails and "−" or "+")
 
