@@ -1370,9 +1370,13 @@ local function buildTab(panel, ui)
     else
       GameTooltip:AddLine("Open the mailbox to check for payouts.", 1, 1, 1)
     end
+    if self.estimatedGold > 0 then
+      GameTooltip:AddLine("Sales marked Mail due: " .. formatCopper(self.estimatedGold), 1, 1, 1)
+    end
     GameTooltip:AddLine("~ Cached   + Partial", 1, 1, 1)
     GameTooltip:Show()
   end)
+  mailboxMetric.estimatedGold = 0
   mailboxMetric:SetScript("OnLeave", function() GameTooltip:Hide() end)
   local function layoutMetrics(width)
     local cellWidth = math.max(1, (width - 112) / #metricNames)
@@ -2712,6 +2716,10 @@ local function buildTab(panel, ui)
     local now = auctionClock()
     if now == lastCountdown then return end
     lastCountdown = now
+    if mailboxMetric.nextEstimateAt and now >= mailboxMetric.nextEstimateAt then
+      mailboxMetric.nextEstimateAt = nil
+      refreshTab()
+    end
     for _, row in ipairs(rows) do
       if row:IsShown() and row.expiresAt and not row.delivered then
         local text = remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold)
@@ -2819,8 +2827,11 @@ local function buildTab(panel, ui)
     local now = auctionClock()
     local onSale, incoming, auctionsCount, soldAuctions = 0, 0, 0, 0
     local mailboxGold, mailboxCached, mailboxPartial, oldestMailboxCheck = nil, false, false, nil
+    local estimatedGold = 0
+    mailboxMetric.nextEstimateAt = nil
+    local characters = ownedSnapshots()
     local faction = playerFaction()
-    for key, snapshot in pairs(ownedSnapshots()) do
+    for key, snapshot in pairs(characters) do
       if faction and snapshot.faction == faction and (not selectedCharacters or selectedCharacters[key]) then
         local mailbox = snapshot.mailbox
         if mailbox then
@@ -2869,6 +2880,16 @@ local function buildTab(panel, ui)
             deliveredSale = auction
           else
             local payoutAt = auctionExpiry(auction, group)
+            if proceeds > 0 and payoutAt then
+              if payoutAt <= now then
+                estimatedGold = estimatedGold + proceeds
+              else
+                mailboxMetric.nextEstimateAt = math.min(mailboxMetric.nextEstimateAt or payoutAt, payoutAt)
+                incoming = incoming + proceeds
+              end
+            else
+              incoming = incoming + proceeds
+            end
             if not nextPayout or (payoutAt and (not nextPayoutAt or payoutAt < nextPayoutAt)) then
               nextPayout, nextPayoutAt = auction, payoutAt
             end
@@ -2879,7 +2900,6 @@ local function buildTab(panel, ui)
             unknownSoldQuantity = true
           end
           groupIncoming = groupIncoming + proceeds
-          if not auction.mailInvoice then incoming = incoming + proceeds end
           soldAuctions = soldAuctions + 1
         else
           -- Within the active listings, auctions are already ordered by expiry.
@@ -3068,7 +3088,12 @@ local function buildTab(panel, ui)
     metricValues[2]:SetText(moneyWithCoins(incoming))
     local mailboxMarker = (mailboxPartial and "+" or "") .. (mailboxCached and "~" or "")
     mailboxMetric.lastChecked = oldestMailboxCheck
-    metricValues[3]:SetText(mailboxGold and (moneyWithCoins(mailboxGold) .. mailboxMarker) or "—")
+    mailboxMetric.estimatedGold = estimatedGold
+    if estimatedGold > 0 then
+      metricValues[3]:SetText("≈ " .. moneyWithCoins((mailboxGold or 0) + estimatedGold) .. mailboxMarker)
+    else
+      metricValues[3]:SetText(mailboxGold and (moneyWithCoins(mailboxGold) .. mailboxMarker) or "—")
+    end
     metricValues[4]:SetText(tostring(auctionsCount))
     metricValues[5]:SetText(tostring(soldAuctions))
     for i = 1, #metricValues do setColor(metricValues[i], "text") end
