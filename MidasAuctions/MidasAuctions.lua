@@ -2066,6 +2066,7 @@ local function buildTab(panel, ui)
     end
     stockInfo:SetText("In your bags: " .. tostring(bagStock or 0) .. " · Listed: " .. tostring(listedStock))
     updateQuantity(bagStock)
+    bookTitle:SetText(group.name .. (listedStock > 0 and (" × " .. listedStock) or ""))
     local displayRows = quote and quote.rows or {}
     local icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
       or (GetItemIcon and GetItemIcon(group.itemID)))
@@ -2073,7 +2074,6 @@ local function buildTab(panel, ui)
     bookIconFrame:SetShown(icon ~= nil)
     if #displayRows == 0 then
       depthPane:Hide()
-      bookTitle:SetText(group.name)
       bookTitle:Show()
       local emptyStatus = status
       if auctionHouseOpen then
@@ -2099,7 +2099,6 @@ local function buildTab(panel, ui)
       bookMessage:Hide()
       return
     end
-    bookTitle:SetText(group.name)
     bookTitle:Show()
     bookSummary:Show()
     bookHeader:Show()
