@@ -24,6 +24,10 @@ local legacyAuctionIndices = {}
 local cancelDialog = "MIDAS_AUCTIONS_CONFIRM_CANCEL"
 local auctionCut = 0.05
 local captureAuctions
+local cancelSavedAuction
+local captureMailbox
+local mailboxOpen, mailboxRefreshAt, previousInbox
+local cancelledAuctions = {}
 local recordPostedAuction
 local updateMarket
 local handleMarketEvent
@@ -125,6 +129,9 @@ safeRegister("GET_ITEM_INFO_RECEIVED")
 safeRegister("BAG_UPDATE_DELAYED")
 safeRegister("BANKFRAME_OPENED")
 safeRegister("PLAYERBANKSLOTS_CHANGED")
+safeRegister("MAIL_SHOW")
+safeRegister("MAIL_INBOX_UPDATE")
+safeRegister("MAIL_CLOSED")
 if modernAH then
   safeRegister("ITEM_SEARCH_RESULTS_UPDATED")
   safeRegister("ITEM_SEARCH_RESULTS_ADDED")
@@ -198,7 +205,20 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
       showPostFeedback("error", "Posting failed. Check the Auction House message.")
     end
   elseif event == "AUCTION_CANCELED" then
+    cancelSavedAuction(...)
     if auctionHouseOpen then ownedReloadAt = GetTime() end
+  elseif event == "MAIL_SHOW" then
+    mailboxOpen, previousInbox = true, nil
+  elseif event == "MAIL_INBOX_UPDATE" then
+    -- Let the inbox and the player's gold balance settle before comparing them.
+    if mailboxOpen and not previousInbox then
+      captureMailbox()
+    elseif mailboxOpen and not mailboxRefreshAt then
+      mailboxRefreshAt = GetTime() + 0.1
+    end
+  elseif event == "MAIL_CLOSED" then
+    mailboxOpen, mailboxRefreshAt, previousInbox = false, nil, nil
+    if refreshTab then refreshTab() end
   elseif event == "GET_ITEM_INFO_RECEIVED" then
     bagRevision = bagRevision + 1
     if refreshTab then refreshTab() end
@@ -227,7 +247,7 @@ local function readAuction(index, ui)
     local info = C_AuctionHouse.GetOwnedAuctionInfo and C_AuctionHouse.GetOwnedAuctionInfo(index)
     if not info then return nil end
     local sold = tonumber(info.status) == 1
-    local quantity = tonumber(info.quantity) or 1
+    local quantity = tonumber(info.quantity) or (sold and 0 or 1)
     local itemID = info.itemKey and info.itemKey.itemID
     local item = info.itemLink or itemID
     local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
@@ -252,6 +272,7 @@ local function readAuction(index, ui)
       quality = C_Item.GetItemQualityByID(itemID)
     end
     local bid, buyout = tonumber(info.bidAmount) or 0, tonumber(info.buyoutAmount) or 0
+    local auctionID = tonumber(info.auctionID)
     local price, unitPrice = 0, 0
     if sold then
       price = bid > 0 and bid or buyout
@@ -265,7 +286,7 @@ local function readAuction(index, ui)
       name = name or (itemID and ("Item " .. itemID)) or "Unknown item",
       quality = tonumber(quality),
       key = info.itemLink or itemID or name,
-      auctionID = info.auctionID,
+      auctionID = auctionID and auctionID > 0 and auctionID or nil,
       itemID = itemID,
       auctionItemKey = info.itemKey,
       link = info.itemLink,
@@ -414,6 +435,7 @@ end
 
 local function auctionExpiry(auction, group)
   if not auction then return end
+  if auction.sold and auction.payoutAt then return auction.payoutAt, true end
   if auction.postedExpiry then return auction.postedExpiry, false end
   if not group.capturedAt or group.capturedAt <= 0 then return end
   local seconds = tonumber(auction.timeLeftSeconds)
@@ -425,10 +447,11 @@ local function auctionExpiry(auction, group)
   if maximum then return group.capturedAt + maximum, true end
 end
 
-local function remainingText(expires, estimated, now, sold)
+local function remainingText(expires, estimated, now, sold, delivered)
+  if delivered then return "Delivered" end
   if not expires then return "" end
   local seconds = math.max(0, math.ceil(expires - now))
-  if seconds == 0 then return sold and "Due" or "Elapsed" end
+  if seconds == 0 then return sold and "Mail due" or "Elapsed" end
   local prefix = estimated and "≤" or ""
   if seconds < 60 then return prefix .. seconds .. "s" end
   local minutes = (estimated and math.ceil or math.floor)(seconds / 60)
@@ -442,6 +465,30 @@ local function ownedSnapshots()
   return MidasAuctionsDB.characters
 end
 
+local function saleKey(auction, occurrences)
+  if auction.auctionID and auction.auctionID > 0 then
+    local id = tostring(auction.auctionID)
+    occurrences[id] = (occurrences[id] or 0) + 1
+    -- Multiple sold rows can refer to the same original listing.
+    return occurrences[id] == 1 and id or (id .. ":" .. occurrences[id])
+  end
+  local signature = table.concat({ tostring(auction.key or auction.name), auction.price or 0, auction.count or 0 }, "\031")
+  occurrences[signature] = (occurrences[signature] or 0) + 1
+  return "legacy:" .. signature .. "\031" .. occurrences[signature]
+end
+
+local function prepareSale(auction, snapshot)
+  if not auction.saleObservedAt then
+    auction.saleObservedAt = auction.payoutAt and math.min(auction.payoutAt, snapshot.updated or auction.payoutAt)
+      or snapshot.updated
+  end
+  local seconds = tonumber(auction.timeLeftSeconds)
+  if not auction.payoutAt and seconds and seconds >= 0 and tonumber(snapshot.updated) then
+    auction.payoutAt = tonumber(snapshot.updated) + seconds
+  end
+  auction.payoutEstimate = auction.payoutEstimate or netProceeds(auction.price)
+end
+
 captureAuctions = function()
   if not auctionHouseOpen then return end
   legacyAuctionIndices = {}
@@ -449,25 +496,267 @@ captureAuctions = function()
   local key, name, realm = currentCharacter()
   local snapshot = { name = name, realm = realm, faction = playerFaction(), auctions = {},
     updated = auctionClock(), modern = modernAH }
-  local seenIDs = {}
+  local previous = characters[key]
+  snapshot.mailbox = previous and previous.mailbox
+  local settled = previous and previous.settledSales or {}
+  local seenIDs, seenSales, occurrences = {}, {}, {}
+  local complete = modernAH and C_AuctionHouse.HasFullOwnedAuctionResults
+    and C_AuctionHouse.HasFullOwnedAuctionResults()
+  snapshot.settledSales = {}
   local total = auctionCount()
   for i = 1, total do
     local auction = readAuction(i)
-    if auction then
+    if auction and (auction.sold or not cancelledAuctions[auction.auctionID]) then
       auction.characterKey, auction.characterName = key, name
-      snapshot.auctions[#snapshot.auctions + 1] = auction
       if auction.auctionID then seenIDs[auction.auctionID] = true end
-      if not modernAH then legacyAuctionIndices[auction] = i end
+      if auction.sold then
+        local id = saleKey(auction, occurrences)
+        if settled[id] then snapshot.settledSales[id] = true end
+        if not settled[id] and not seenSales[id] then
+          prepareSale(auction, snapshot)
+          seenSales[id] = auction
+          snapshot.auctions[#snapshot.auctions + 1] = auction
+        end
+      else
+        snapshot.auctions[#snapshot.auctions + 1] = auction
+        if not modernAH then legacyAuctionIndices[auction] = i end
+      end
     end
   end
-  local previous = characters[key]
+  occurrences = {}
   for _, auction in ipairs(previous and previous.auctions or {}) do
-    if auction.awaitOwnedUntil and auction.awaitOwnedUntil > snapshot.updated and not seenIDs[auction.auctionID] then
+    if auction.sold then
+      local legacyKey = not auction.auctionID and (auction.liveSaleKey or saleKey(auction, occurrences))
+      local id = auction.saleKey or (auction.auctionID and saleKey(auction, occurrences)) or legacyKey
+      local liveKey = legacyKey or id
+      local current = (auction.saleVisible ~= false or not legacyKey) and seenSales[liveKey]
+      prepareSale(auction, previous)
+      if current then
+        current.saleKey = id
+        current.saleObservedAt = auction.saleObservedAt or current.saleObservedAt
+        current.payoutAt = auction.payoutAt or current.payoutAt
+        if (current.price or 0) <= 0 and (auction.price or 0) > 0 then
+          current.price = auction.price
+          current.payoutEstimate = auction.payoutEstimate
+        elseif current.price == auction.price and (auction.payoutEstimate or 0) > 0 then
+          current.payoutEstimate = auction.payoutEstimate
+        end
+        current.mailInvoice, current.mailMoney = auction.mailInvoice, auction.mailMoney
+        current.mailBundle = auction.mailBundle
+      elseif not settled[liveKey] or auction.saleVisible == false then
+        auction.saleKey, auction.liveSaleKey = id, legacyKey
+        if complete then
+          auction.saleVisible = false
+          auction.saleAbsentAt = snapshot.updated
+        end
+        snapshot.auctions[#snapshot.auctions + 1] = auction
+      end
+    elseif auction.awaitOwnedUntil and auction.awaitOwnedUntil > snapshot.updated
+      and not seenIDs[auction.auctionID] and not cancelledAuctions[auction.auctionID] then
       snapshot.auctions[#snapshot.auctions + 1] = auction
     end
+  end
+  for id, auction in pairs(seenSales) do
+    auction.saleVisible = true
+    if not auction.auctionID then auction.liveSaleKey = id end
+    auction.saleKey = auction.saleKey or (auction.liveSaleKey and (id .. "\031" .. snapshot.updated)) or id
   end
   characters[key] = snapshot
   auctionGroups = nil
+end
+
+cancelSavedAuction = function(auctionID)
+  if type(auctionID) ~= "number" or auctionID <= 0 then return end
+  cancelledAuctions[auctionID] = true
+  local snapshot = ownedSnapshots()[currentCharacter()]
+  for i = #(snapshot and snapshot.auctions or {}), 1, -1 do
+    local auction = snapshot.auctions[i]
+    if auction.auctionID == auctionID and not auction.sold then
+      table.remove(snapshot.auctions, i)
+      auctionGroups = nil
+      if refreshTab then refreshTab() end
+      break
+    end
+  end
+end
+
+local function saleMatchKey(name, gross)
+  return name and gross and gross > 0 and (name .. "\031" .. gross) or nil
+end
+
+captureMailbox = function()
+  if not (GetInboxNumItems and GetInboxHeaderInfo and GetInboxInvoiceInfo and GetMoney) then return end
+  local loaded, total = GetInboxNumItems()
+  if type(loaded) ~= "number" then return end
+  local now = auctionClock()
+  local inbox = { invoices = {}, saleNames = {}, money = GetMoney(),
+    complete = type(total) == "number" and loaded >= total }
+  local mailboxGold = 0
+  for index = 1, loaded do
+    local _, _, sender, subject, money, _, daysLeft = GetInboxHeaderInfo(index)
+    if not sender and not subject then inbox.complete = false end
+    local kind, name, _, bid, buyout, _, _, _, _, _, count = GetInboxInvoiceInfo(index)
+    if kind == "seller" or kind == "seller_temp_invoice" then
+      if name then inbox.saleNames[name] = true else inbox.unknownSale = true end
+      if kind == "seller" and money and money > 0 then
+        mailboxGold = mailboxGold + money
+        local gross = bid and bid > 0 and bid or buyout
+        local match = saleMatchKey(name, gross)
+        if match then
+          local key = match .. "\031" .. (count or 0) .. "\031" .. money
+          local invoice = inbox.invoices[key]
+          if not invoice then
+            invoice = { match = match, name = name, gross = gross, quantity = count,
+              money = money, count = 0, expiresAt = math.huge }
+            inbox.invoices[key] = invoice
+          end
+          invoice.count = invoice.count + 1
+          invoice.expiresAt = math.min(invoice.expiresAt, now + (daysLeft or 0) * 86400)
+        end
+      end
+    end
+  end
+
+  local characters = ownedSnapshots()
+  local character, name, realm = currentCharacter()
+  local snapshot = characters[character]
+  if not snapshot then
+    snapshot = { name = name, realm = realm, faction = playerFaction(), auctions = {} }
+    characters[character] = snapshot
+  end
+  snapshot.mailbox = { gold = mailboxGold, checked = now, complete = inbox.complete }
+
+  local collected = {}
+  if previousInbox and previousInbox.complete and inbox.complete then
+    local decrease, uncertain = 0, false
+    for key, old in pairs(previousInbox.invoices) do
+      local remaining = inbox.invoices[key]
+      local removed = old.count - (remaining and remaining.count or 0)
+      if removed > 0 then
+        collected[key] = removed
+        decrease = decrease + removed * old.money
+        uncertain = uncertain or old.expiresAt <= now + 60
+      end
+    end
+    -- A missing letter alone also fits expiration or a changing inbox page.
+    if uncertain or inbox.money - previousInbox.money < decrease then collected = {} end
+  end
+  previousInbox = inbox
+
+  snapshot.settledSales = snapshot.settledSales or {}
+  local candidates, matched = {}, {}
+  local candidatesByName, collectedBundles, matchedBundles = {}, {}, {}
+  local occurrences = {}
+  for _, auction in ipairs(snapshot.auctions) do
+    if auction.sold and not auction.saleKey then
+      local id = saleKey(auction, occurrences)
+      auction.saleKey, auction.saleVisible = id, true
+      if not auction.auctionID then auction.liveSaleKey = id end
+      prepareSale(auction, snapshot)
+    end
+  end
+  for i = #snapshot.auctions, 1, -1 do
+    local auction = snapshot.auctions[i]
+    if auction.sold then
+      local key = auction.mailInvoice
+      local bundle = auction.mailBundle
+      local wasCollected = key and ((collected[key] or 0) > 0 or (bundle and collectedBundles[bundle]))
+      -- Recover records left by a missed collection after both sources agree
+      -- and the usual delivery window has passed.
+      local observed = auction.saleObservedAt
+      local graceUntil = observed and math.max(observed + 3600, auction.payoutAt or 0)
+      local noOutstandingPayout = inbox.complete and not inbox.unknownSale and graceUntil
+        and now >= graceUntil and (auction.saleAbsentAt or 0) >= graceUntil
+        and not inbox.saleNames[auction.name]
+      if wasCollected or noOutstandingPayout then
+        if wasCollected and not (bundle and collectedBundles[bundle]) then
+          collected[key] = collected[key] - 1
+          if bundle then collectedBundles[bundle] = true end
+        end
+        local id = auction.liveSaleKey or auction.saleKey
+        if id and auction.saleVisible then snapshot.settledSales[id] = true end
+        table.remove(snapshot.auctions, i)
+      elseif key then
+        if not bundle or not matchedBundles[bundle] then
+          matched[key] = (matched[key] or 0) + 1
+          if bundle then matchedBundles[bundle] = true end
+        end
+      elseif not key then
+        local match = saleMatchKey(auction.name, auction.price)
+        if match then
+          candidates[match] = candidates[match] or {}
+          table.insert(candidates[match], auction)
+          candidatesByName[auction.name] = candidatesByName[auction.name] or {}
+          table.insert(candidatesByName[auction.name], auction)
+        end
+      end
+    end
+  end
+
+  if inbox.complete then
+    local invoicesBySale = {}
+    for key, invoice in pairs(inbox.invoices) do
+      local unmatched = invoice.count - (matched[key] or 0)
+      if unmatched > 0 and candidates[invoice.match] then
+        local compatible = {}
+        for _, auction in ipairs(candidates[invoice.match]) do
+          if not invoice.quantity or invoice.quantity <= 0 or not auction.count
+            or auction.count <= 0 or invoice.quantity == auction.count then
+            compatible[#compatible + 1] = auction
+          end
+        end
+        if #compatible > 0 then
+          local match = invoice.match
+          if invoicesBySale[match] == nil and #compatible == unmatched then
+            invoicesBySale[match] = { auctions = compatible, key = key, money = invoice.money }
+          else
+            invoicesBySale[match] = false
+          end
+        end
+      end
+    end
+    for _, match in pairs(invoicesBySale) do
+      if match then
+        for _, auction in ipairs(match.auctions) do
+          auction.mailInvoice, auction.mailMoney = match.key, match.money
+        end
+        matched[match.key] = (matched[match.key] or 0) + #match.auctions
+      end
+    end
+    local unmatchedByName = {}
+    for key, invoice in pairs(inbox.invoices) do
+      local unmatched = invoice.count - (matched[key] or 0)
+      if unmatched > 0 then
+        unmatchedByName[invoice.name] = unmatchedByName[invoice.name] == nil
+          and unmatched == 1 and key or false
+      end
+    end
+    for name, key in pairs(unmatchedByName) do
+      local invoice = key and inbox.invoices[key]
+      local sales, gross, quantity = {}, 0, 0
+      if invoice and invoice.quantity and invoice.quantity > 1 then
+        for _, auction in ipairs(candidatesByName[name] or {}) do
+          if not auction.mailInvoice and (auction.count or 0) > 0 then
+            sales[#sales + 1] = auction
+            gross = gross + auction.price
+            quantity = quantity + auction.count
+          end
+        end
+        if #sales > 1 and gross == invoice.gross and quantity == invoice.quantity then
+          local allocated, runningGross = 0, 0
+          for _, auction in ipairs(sales) do
+            runningGross = runningGross + auction.price
+            local payout = math.floor(invoice.money * runningGross / gross)
+            auction.mailInvoice, auction.mailBundle = key, key
+            auction.mailMoney = payout - allocated
+            allocated = payout
+          end
+        end
+      end
+    end
+  end
+  auctionGroups = nil
+  if refreshTab then refreshTab() end
 end
 
 local function marketKey(itemKey)
@@ -777,6 +1066,10 @@ local function competingPosition(quote, ownPrice, auctionID)
 end
 
 auctionEvents:SetScript("OnUpdate", function(self, elapsed)
+  if mailboxOpen and mailboxRefreshAt and GetTime() >= mailboxRefreshAt then
+    mailboxRefreshAt = nil
+    captureMailbox()
+  end
   if flushTabRefresh then flushTabRefresh() end
   if not auctionHouseOpen then return end
   if postingGroup and GetTime() >= postingGroup.responseDeadline then
@@ -1020,7 +1313,7 @@ local function buildTab(panel, ui)
   refreshButton:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, -1)
 
   local metricLabels, metricValues = {}, {}
-  local metricNames = { "On Sale", "Auctions", "Incoming", "Sold" }
+  local metricNames = { "On Sale", "Incoming", "In Mailbox", "Auctions", "Sold" }
   local function moneyWithCoins(copper, padChange)
     local gold = math.floor(copper / 10000)
     local silver = math.floor(copper / 100) % 100
@@ -1040,6 +1333,22 @@ local function buildTab(panel, ui)
     metricValues[i] = ui.Text(panel, "h2", "text", "semi")
     metricValues[i]:SetJustifyH("CENTER")
   end
+  local mailboxMetric = CreateFrame("Frame", nil, panel)
+  mailboxMetric:SetPoint("TOPLEFT", metricLabels[3], "TOPLEFT")
+  mailboxMetric:SetPoint("BOTTOMRIGHT", metricValues[3], "BOTTOMRIGHT")
+  mailboxMetric:EnableMouse(true)
+  mailboxMetric:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText("Auction sale gold in mail")
+    if self.lastChecked then
+      GameTooltip:AddLine("Oldest inbox check: " .. date("%Y-%m-%d %H:%M", self.lastChecked), 1, 1, 1)
+    else
+      GameTooltip:AddLine("Open the mailbox to check for payouts.", 1, 1, 1)
+    end
+    GameTooltip:AddLine("~ Cached   + Partial", 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  mailboxMetric:SetScript("OnLeave", function() GameTooltip:Hide() end)
   local function layoutMetrics(width)
     local cellWidth = math.max(1, (width - 112) / #metricNames)
     for i = 1, #metricNames do
@@ -2341,7 +2650,8 @@ local function buildTab(panel, ui)
   local function setRowExpiry(row, auction, group, now)
     row.expiresAt, row.estimatedExpiry = auctionExpiry(auction, group)
     row.sold = auction and auction.sold
-    row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold))
+    row.delivered = auction and auction.mailInvoice ~= nil
+    row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold, row.delivered))
   end
   local pressureYellow = { 1, 0.82, 0.2 }
   local pressureAlpha = 0.10
@@ -2396,7 +2706,7 @@ local function buildTab(panel, ui)
     if now == lastCountdown then return end
     lastCountdown = now
     for _, row in ipairs(rows) do
-      if row:IsShown() and row.expiresAt then
+      if row:IsShown() and row.expiresAt and not row.delivered then
         local text = remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold)
         if row.remaining:GetText() ~= text then row.remaining:SetText(text) end
       end
@@ -2501,12 +2811,25 @@ local function buildTab(panel, ui)
     local getItemCount = (C_Item and C_Item.GetItemCount) or _G.GetItemCount
     local now = auctionClock()
     local onSale, incoming, auctionsCount, soldAuctions = 0, 0, 0, 0
+    local mailboxGold, mailboxCached, mailboxPartial, oldestMailboxCheck = nil, false, false, nil
+    local faction = playerFaction()
+    for key, snapshot in pairs(ownedSnapshots()) do
+      if faction and snapshot.faction == faction and (not selectedCharacters or selectedCharacters[key]) then
+        local mailbox = snapshot.mailbox
+        if mailbox then
+          mailboxGold = (mailboxGold or 0) + mailbox.gold
+          mailboxCached = mailboxCached or not previousInbox or key ~= characterKey
+          oldestMailboxCheck = math.min(oldestMailboxCheck or mailbox.checked, mailbox.checked)
+        end
+        mailboxPartial = mailboxPartial or not mailbox or not mailbox.complete
+      end
+    end
     local entries = {}
     local canScanUndercuts = false
     for _, group in ipairs(groups) do
       local groupActive, groupSale, groupIncoming, groupQuantity, groupOwnLow = 0, 0, 0, 0, nil
       local unknownSoldQuantity, soldQuantity = false, 0
-      local oldestActive, lowestAuctionID
+      local oldestActive, lowestAuctionID, nextPayout, nextPayoutAt, deliveredSale
       local item = group.link or group.itemID
       local bags, bank
       local details = groupAuctions and #group.auctions > 1 and expandedAuctions[group.key] and {} or nil
@@ -2530,18 +2853,26 @@ local function buildTab(panel, ui)
       }
       for _, auction in ipairs(group.auctions) do
         local gross = auction.price or 0
-        local proceeds = auction.sold and netProceeds(gross) or 0
+        local proceeds = auction.sold and (auction.mailMoney or auction.payoutEstimate or netProceeds(gross)) or 0
         local ownPrice = not auction.sold and tonumber(auction.unitPrice) or nil
         if ownPrice and ownPrice <= 0 then ownPrice = nil end
         local quantity = auction.count or 0
         if auction.sold then
+          if auction.mailInvoice then
+            deliveredSale = auction
+          else
+            local payoutAt = auctionExpiry(auction, group)
+            if not nextPayout or (payoutAt and (not nextPayoutAt or payoutAt < nextPayoutAt)) then
+              nextPayout, nextPayoutAt = auction, payoutAt
+            end
+          end
           if quantity > 0 then
             soldQuantity = soldQuantity + quantity
           else
             unknownSoldQuantity = true
           end
           groupIncoming = groupIncoming + proceeds
-          incoming = incoming + proceeds
+          if not auction.mailInvoice then incoming = incoming + proceeds end
           soldAuctions = soldAuctions + 1
         else
           -- Within the active listings, auctions are already ordered by expiry.
@@ -2573,6 +2904,7 @@ local function buildTab(panel, ui)
       end
       if key and groupOwnLow then canScanUndercuts = true end
       if groupAuctions then
+        local timedAuction = oldestActive or nextPayout or deliveredSale
         local difference, ahead, uncertainAhead = competingPosition(quote, groupOwnLow, lowestAuctionID)
         local soldLabel = soldQuantity .. " sold"
         if unknownSoldQuantity then
@@ -2584,7 +2916,7 @@ local function buildTab(panel, ui)
           ownPrice = groupOwnLow, active = groupActive > 0 and groupActive or nil,
           difference = difference, ahead = ahead, uncertainAhead = uncertainAhead,
           sale = groupSale > 0 and groupSale or nil, incoming = groupIncoming > 0 and groupIncoming or nil,
-          expiresAt = auctionExpiry(oldestActive, group), timedAuction = oldestActive,
+          expiresAt = auctionExpiry(timedAuction, group), timedAuction = timedAuction,
           label = group.name .. " |cff999999" .. soldLabel .. "|r",
         }
       end
@@ -2726,9 +3058,12 @@ local function buildTab(panel, ui)
         - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
     end
     metricValues[1]:SetText(moneyWithCoins(onSale))
-    metricValues[2]:SetText(tostring(auctionsCount))
-    metricValues[3]:SetText(moneyWithCoins(incoming))
-    metricValues[4]:SetText(tostring(soldAuctions))
+    metricValues[2]:SetText(moneyWithCoins(incoming))
+    local mailboxMarker = (mailboxPartial and "+" or "") .. (mailboxCached and "~" or "")
+    mailboxMetric.lastChecked = oldestMailboxCheck
+    metricValues[3]:SetText(mailboxGold and (moneyWithCoins(mailboxGold) .. mailboxMarker) or "—")
+    metricValues[4]:SetText(tostring(auctionsCount))
+    metricValues[5]:SetText(tostring(soldAuctions))
     for i = 1, #metricValues do setColor(metricValues[i], "text") end
     content:SetHeight(math.max(1, y))
     refreshOfferbook(selectedGroup)
@@ -2838,6 +3173,10 @@ local function buildTab(panel, ui)
     if auctionHouseOpen then
       ownedQueryPending = true
       lastMarketQuery = {}
+      if modernAH and C_AuctionHouse.HasFullOwnedAuctionResults
+        and C_AuctionHouse.HasFullOwnedAuctionResults() then
+        captureAuctions()
+      end
     end
     refresh()
     updateMarket()
