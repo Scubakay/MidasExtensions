@@ -33,6 +33,9 @@ local undercutScan
 local marketErrors = {}
 local marketRequest
 local postingGroup
+local showPostFeedback
+local POST_RESPONSE_TIMEOUT = 15
+local POST_CONFIRMATION_TIMEOUT = 60
 local postedRefreshes = {}
 local nextOwnedQuery = 0
 local ownedQueryPending = false
@@ -167,6 +170,7 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     if StaticPopup_Hide then StaticPopup_Hide(cancelDialog) end
     ownedQueryPending = false
     marketRequest, postingGroup, postedRefreshes = nil, nil, {}
+    if showPostFeedback then showPostFeedback() end
     undercutScan = nil
     if refreshTab then refreshTab() end
   elseif event == ownedUpdateEvent then
@@ -182,13 +186,17 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     ownedReloadAt = GetTime()
     if posted then
       recordPostedAuction(posted, ...)
+      showPostFeedback("success", "Posted " .. posted.auction.count .. " × " .. posted.auction.name .. ".")
       if posted.searchKey then postedRefreshes[posted.searchKey] = posted.group end
       bagRevision = bagRevision + 1
       if refreshTab then refreshTab() end
     end
     requestAuctions()
   elseif event == "AUCTION_HOUSE_POST_ERROR" then
-    postingGroup = nil
+    if postingGroup then
+      postingGroup = nil
+      showPostFeedback("error", "Posting failed. Check the Auction House message.")
+    end
   elseif event == "AUCTION_CANCELED" then
     if auctionHouseOpen then ownedReloadAt = GetTime() end
   elseif event == "GET_ITEM_INFO_RECEIVED" then
@@ -771,6 +779,11 @@ end
 auctionEvents:SetScript("OnUpdate", function(self, elapsed)
   if flushTabRefresh then flushTabRefresh() end
   if not auctionHouseOpen then return end
+  if postingGroup and GetTime() >= postingGroup.responseDeadline then
+    postingGroup = nil
+    ownedReloadAt = GetTime()
+    showPostFeedback("error", "No confirmation received. Check your auctions before retrying.")
+  end
   local request = marketRequest
   if request and request.reader then
     if searchConflictsWithMidasScan() then
@@ -1252,7 +1265,7 @@ local function buildTab(panel, ui)
   local salesForm = ui.Surface(bookHost, "bg1", "border")
   salesForm:SetPoint("BOTTOMLEFT", bookHost, "BOTTOMLEFT", 0, 0)
   salesForm:SetPoint("BOTTOMRIGHT", bookHost, "BOTTOMRIGHT", 0, 0)
-  salesForm:SetHeight(115)
+  salesForm:SetHeight(125)
   stockInfo:SetPoint("BOTTOMLEFT", salesForm, "TOPLEFT", 4, 9)
   stockInfo:SetPoint("BOTTOMRIGHT", salesForm, "TOPRIGHT", -4, 9)
   local function makeEntry(width, x, iconInset)
@@ -1360,7 +1373,7 @@ local function buildTab(panel, ui)
   end)
   durationSelect.frame:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -17)
   durationSelect:Select(duration)
-  local postButton = ui.Button(quantityBox, "Post", 54, 24)
+  local postButton = ui.Button(quantityBox, "Post", 66, 24)
   postButton:SetPoint("TOPLEFT", quantityBox, "TOPLEFT", 4, -43)
   local postingQuantityInfo = ui.Text(quantityBox, "tiny", "accent")
   postingQuantityInfo:SetPoint("LEFT", postButton, "RIGHT", 6, 0)
@@ -1385,10 +1398,27 @@ local function buildTab(panel, ui)
   local saleValueInfo = ui.Text(salesForm, "small", "text")
   saleValueInfo:SetTextColor(1, 1, 1)
   saleValueInfo:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -75)
-  local postStatus = ui.Text(salesForm, "tiny", "muted")
-  postStatus:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -91)
-  postStatus:SetPoint("TOPRIGHT", salesForm, "TOPRIGHT", -4, -91)
+  local postNotice = ui.Surface(salesForm, "bg1", "border")
+  postNotice:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -92)
+  postNotice:SetPoint("BOTTOMRIGHT", salesForm, "BOTTOMRIGHT", -4, 3)
+  postNotice:Hide()
+  local postTint = postNotice:CreateTexture(nil, "BACKGROUND", nil, 1)
+  postTint:SetAllPoints()
+  local postStatus = ui.Text(postNotice, "small", "text")
+  postStatus:SetPoint("LEFT", postNotice, "LEFT", 6, 0)
+  postStatus:SetPoint("RIGHT", postNotice, "RIGHT", -6, 0)
   postStatus:SetJustifyH("LEFT")
+  showPostFeedback = function(state, message)
+    local busy = state == "posting" or state == "confirm"
+    local color = state == "success" and palette.green or state == "error" and palette.red or palette.accent
+    if busy then postButton:Disable() else postButton:Enable() end
+    postButton:SetAlpha(busy and 0.6 or 1)
+    postButton.text:SetText(state == "confirm" and "Confirm…" or busy and "Posting…" or "Post")
+    postTint:SetColorTexture(color[1], color[2], color[3], 0.17)
+    postStatus:SetTextColor(color[1], color[2], color[3], 1)
+    postStatus:SetText(message or "")
+    postNotice:SetShown(message ~= nil)
+  end
   local salesLock = CreateFrame("Frame", nil, salesForm)
   salesLock:SetAllPoints(salesForm)
   salesLock:SetFrameLevel(salesForm:GetFrameLevel() + 10)
@@ -1626,45 +1656,54 @@ local function buildTab(panel, ui)
     end
   end
   local function postSelected()
+    if postingGroup then return end
     local group = activeGroup
-    if not group then postStatus:SetText("Select an item first."); return end
-    if not auctionHouseOpen then postStatus:SetText("Open the Auction House to post."); return end
+    if not group then showPostFeedback("error", "Select an item first."); return end
+    if not auctionHouseOpen then return end
     local copper = readPriceCopper()
     if not copper or copper <= 0 then
-      postStatus:SetText("Choose an offer-book price or enter a unit price above zero.")
+      showPostFeedback("error", "Choose or enter a unit price above zero.")
       return
     end
     local location, stock = findBagStock(group)
     quantityInput:ClearFocus()
     updateQuantity(stock)
     if not location then
-      postStatus:SetText("Matching item not found in your bags.")
+      showPostFeedback("error", "Matching item not found in your bags.")
       return
     end
     local quantity = postingQuantity(stock or 0)
     if quantity < 1 then
-      postStatus:SetText("No matching items in your bags.")
+      showPostFeedback("error", "No matching items in your bags.")
       return
     end
     local ah = C_AuctionHouse
     if not (ah and ah.IsSellItemValid and ah.GetItemCommodityStatus) then
-      postStatus:SetText("Posting is unavailable on this client.")
+      showPostFeedback("error", "Posting is unavailable on this client.")
       return
     end
     copper = postingUnitPrice(copper)
     local validOk, valid = pcall(ah.IsSellItemValid, location, true)
-    if not validOk then postStatus:SetText("Could not check this item."); return end
-    if not valid then postStatus:SetText("This item cannot be posted."); return end
+    if not validOk then showPostFeedback("error", "Could not check this item."); return end
+    if not valid then showPostFeedback("error", "This item cannot be posted."); return end
     local statusOk, itemStatus = pcall(ah.GetItemCommodityStatus, location)
-    if not statusOk then postStatus:SetText("Could not identify this item."); return end
+    if not statusOk then showPostFeedback("error", "Could not identify this item."); return end
     local isCommodity = itemStatus == 2
     local post = isCommodity and ah.PostCommodity or ah.PostItem
-    if type(post) ~= "function" then postStatus:SetText("Posting is unavailable on this client."); return end
+    if type(post) ~= "function" then
+      showPostFeedback("error", "Posting is unavailable on this client.")
+      return
+    end
+    if ah.IsThrottledMessageSystemReady and not ah.IsThrottledMessageSystemReady() then
+      showPostFeedback("error", "The Auction House is busy. Try posting again in a moment.")
+      return
+    end
     local link = bagItemLink(location:GetBagAndSlot()) or group.link
     local item = link or group.itemID
     local hours = foreverClient and ({ 2, 8, 24 })[duration] or ({ 12, 24, 48 })[duration]
     local posted = {
       group = group, searchKey = groupMarketKey(group),
+      responseDeadline = GetTime() + POST_RESPONSE_TIMEOUT,
       auction = {
         key = item or group.name, itemID = group.itemID, link = link, marketKey = item,
         auctionItemKey = group.auctionItemKey, name = group.name, quality = group.quality,
@@ -1673,21 +1712,22 @@ local function buildTab(panel, ui)
       },
     }
     postingGroup = posted
+    -- Submit directly from the click before changing the button's state.
     local ok, needsConfirmation
     if isCommodity then
       ok, needsConfirmation = pcall(post, location, duration, quantity, copper)
     else
       ok, needsConfirmation = pcall(post, location, duration, quantity, nil, copper)
     end
+    if postingGroup ~= posted then return end
     if not ok then
       postingGroup = nil
-      postStatus:SetText("Could not post: " .. tostring(needsConfirmation))
-    elseif postingGroup ~= posted then
-      return
+      showPostFeedback("error", "Could not post: " .. tostring(needsConfirmation))
     elseif needsConfirmation then
-      postStatus:SetText("Confirm the posting in the Auction House.")
+      posted.responseDeadline = GetTime() + POST_CONFIRMATION_TIMEOUT
+      showPostFeedback("confirm", "Confirm the auction in the game's dialog.")
     else
-      postStatus:SetText("Posting submitted.")
+      showPostFeedback("posting", "Waiting for the Auction House…")
     end
   end
   postButton:SetScript("OnClick", postSelected)
@@ -2030,7 +2070,6 @@ local function buildTab(panel, ui)
       awaitingInitialPrice = group ~= nil
       setPriceCopper(nil)
     end
-    if nextKey ~= oldKey then postStatus:SetText("") end
     refreshScanPrices(group)
     updateSalesLock()
     for i = 1, #depthRows do depthRows[i]:Hide() end
