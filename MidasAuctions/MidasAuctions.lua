@@ -51,9 +51,11 @@ local OWNED_REFRESH_INTERVAL = 10
 local SELECTED_REFRESH_INTERVAL = 5
 local AUTO_UNDERCUT_INTERVAL = 10
 local MARKET_STALE_AFTER = 20
-local GOLD_ICON = "Interface\\MoneyFrame\\UI-GoldIcon"
-local SILVER_ICON = "Interface\\MoneyFrame\\UI-SilverIcon"
-local COPPER_ICON = "Interface\\MoneyFrame\\UI-CopperIcon"
+local COIN_ICONS = {
+  gold = "Interface\\MoneyFrame\\UI-GoldIcon",
+  silver = "Interface\\MoneyFrame\\UI-SilverIcon",
+  copper = "Interface\\MoneyFrame\\UI-CopperIcon",
+}
 
 local function searchConflictsWithMidasScan()
   local api = _G.MidasAPI
@@ -1307,6 +1309,29 @@ local function makeItemLinks(parent, ui)
   end
 end
 
+local function submitAuction(posted, post, location, duration, isCommodity)
+  posted.responseDeadline = GetTime() + POST_RESPONSE_TIMEOUT
+  postingGroup = posted
+  -- Submit directly from the click before changing the button's state.
+  local quantity, copper = posted.auction.count, posted.auction.unitPrice
+  local ok, needsConfirmation
+  if isCommodity then
+    ok, needsConfirmation = pcall(post, location, duration, quantity, copper)
+  else
+    ok, needsConfirmation = pcall(post, location, duration, quantity, nil, copper)
+  end
+  if postingGroup ~= posted then return end
+  if not ok then
+    postingGroup = nil
+    showPostFeedback("error", "Could not post: " .. tostring(needsConfirmation))
+  elseif needsConfirmation then
+    posted.responseDeadline = GetTime() + POST_CONFIRMATION_TIMEOUT
+    showPostFeedback("confirm", "Confirm the auction in the game's dialog.")
+  else
+    showPostFeedback("posting", "Waiting for the Auction House…")
+  end
+end
+
 local function buildTab(panel, ui)
   local refresh
   local refreshButton = ui.Button(panel, "Refresh", 88, 24)
@@ -1319,11 +1344,11 @@ local function buildTab(panel, ui)
     local silver = math.floor(copper / 100) % 100
     local changeFormat = padChange and "%02d |T%s:12:12|t" or "%d |T%s:12:12|t"
     local coins = {}
-    if gold > 0 then coins[#coins + 1] = string.format("%d |T%s:12:12|t", gold, GOLD_ICON) end
+    if gold > 0 then coins[#coins + 1] = string.format("%d |T%s:12:12|t", gold, COIN_ICONS.gold) end
     if padChange or silver > 0 or gold > 0 then
-      coins[#coins + 1] = string.format(changeFormat, silver, SILVER_ICON)
+      coins[#coins + 1] = string.format(changeFormat, silver, COIN_ICONS.silver)
     end
-    coins[#coins + 1] = string.format(changeFormat, copper % 100, COPPER_ICON)
+    coins[#coins + 1] = string.format(changeFormat, copper % 100, COIN_ICONS.copper)
     return table.concat(coins, "  ")
   end
   for i, name in ipairs(metricNames) do
@@ -1609,9 +1634,9 @@ local function buildTab(panel, ui)
   local quantityLabel = ui.Text(quantityBox, "tiny", "muted", "semi")
   quantityLabel:SetText("Quantity")
   quantityLabel:SetPoint("TOPLEFT", quantityField, "TOPLEFT", 0, 12)
-  coinIcon(GOLD_ICON, goldField)
-  coinIcon(SILVER_ICON, silverField)
-  coinIcon(COPPER_ICON, copperField)
+  coinIcon(COIN_ICONS.gold, goldField)
+  coinIcon(COIN_ICONS.silver, silverField)
+  coinIcon(COIN_ICONS.copper, copperField)
   goldInput:SetNumeric(true)
   goldInput:SetJustifyH("RIGHT")
   silverInput:SetNumeric(true)
@@ -2012,7 +2037,6 @@ local function buildTab(panel, ui)
     local hours = foreverClient and ({ 2, 8, 24 })[duration] or ({ 12, 24, 48 })[duration]
     local posted = {
       group = group, searchKey = groupMarketKey(group),
-      responseDeadline = GetTime() + POST_RESPONSE_TIMEOUT,
       auction = {
         key = item or group.name, itemID = group.itemID, link = link, marketKey = item,
         auctionItemKey = group.auctionItemKey, name = group.name, quality = group.quality,
@@ -2020,24 +2044,7 @@ local function buildTab(panel, ui)
         sold = false, timeLeftSeconds = hours * 3600,
       },
     }
-    postingGroup = posted
-    -- Submit directly from the click before changing the button's state.
-    local ok, needsConfirmation
-    if isCommodity then
-      ok, needsConfirmation = pcall(post, location, duration, quantity, copper)
-    else
-      ok, needsConfirmation = pcall(post, location, duration, quantity, nil, copper)
-    end
-    if postingGroup ~= posted then return end
-    if not ok then
-      postingGroup = nil
-      showPostFeedback("error", "Could not post: " .. tostring(needsConfirmation))
-    elseif needsConfirmation then
-      posted.responseDeadline = GetTime() + POST_CONFIRMATION_TIMEOUT
-      showPostFeedback("confirm", "Confirm the auction in the game's dialog.")
-    else
-      showPostFeedback("posting", "Waiting for the Auction House…")
-    end
+    submitAuction(posted, post, location, duration, isCommodity)
   end
   postButton:SetScript("OnClick", postSelected)
   local bookSummary = ui.Text(bookHost, "tiny", "muted")
