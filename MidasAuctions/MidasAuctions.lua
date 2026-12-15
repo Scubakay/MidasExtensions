@@ -1265,13 +1265,12 @@ local function buildTab(panel, ui)
   local salesForm = ui.Surface(bookHost, "bg1", "border")
   salesForm:SetPoint("BOTTOMLEFT", bookHost, "BOTTOMLEFT", 0, 0)
   salesForm:SetPoint("BOTTOMRIGHT", bookHost, "BOTTOMRIGHT", 0, 0)
-  salesForm:SetHeight(125)
+  salesForm:SetHeight(145)
   stockInfo:SetPoint("BOTTOMLEFT", salesForm, "TOPLEFT", 4, 9)
   stockInfo:SetPoint("BOTTOMRIGHT", salesForm, "TOPRIGHT", -4, 9)
-  local function makeEntry(width, x, iconInset)
-    local field = ui.Surface(salesForm, "bg1", "border")
+  local function makeEntry(parent, width, iconInset)
+    local field = ui.Surface(parent, "bg1", "border")
     field:SetSize(width, 24)
-    if x then field:SetPoint("TOPLEFT", salesForm, "TOPLEFT", x, -45) end
     local edit = CreateFrame("EditBox", nil, field)
     edit:SetAllPoints(field)
     edit:SetAutoFocus(false)
@@ -1288,17 +1287,22 @@ local function buildTab(panel, ui)
     icon:SetTexture(texture)
     return icon
   end
-  local goldInput, goldField = makeEntry(70, 4, 22)
-  local silverInput, silverField = makeEntry(44, 80, 22)
-  local copperInput, copperField = makeEntry(44, 130, 22)
   local quantityBox = CreateFrame("Frame", nil, salesForm)
-  quantityBox:SetPoint("TOPRIGHT", salesForm, "TOPRIGHT", 0, -2)
-  quantityBox:SetSize(134, 69)
-  local quantityInput, quantityField = makeEntry(52)
-  quantityField:SetParent(quantityBox)
-  quantityField:SetPoint("TOPLEFT", quantityBox, "TOPLEFT", 4, -15)
+  quantityBox:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -2)
+  quantityBox:SetSize(222, 108)
+  local goldInput, goldField = makeEntry(quantityBox, 64, 22)
+  local silverInput, silverField = makeEntry(quantityBox, 42, 22)
+  local copperInput, copperField = makeEntry(quantityBox, 42, 22)
+  goldField:SetPoint("TOPLEFT", quantityBox, "TOPLEFT", 0, -15)
+  silverField:SetPoint("LEFT", goldField, "RIGHT", 4, 0)
+  copperField:SetPoint("LEFT", silverField, "RIGHT", 4, 0)
+  local unitPriceLabel = ui.Text(quantityBox, "tiny", "muted", "semi")
+  unitPriceLabel:SetText("Unit price")
+  unitPriceLabel:SetPoint("TOPLEFT", goldField, "TOPLEFT", 0, 12)
+  local quantityInput, quantityField = makeEntry(quantityBox, 52)
+  quantityField:SetPoint("TOPLEFT", quantityBox, "TOPLEFT", 0, -53)
   local quantityLabel = ui.Text(quantityBox, "tiny", "muted", "semi")
-  quantityLabel:SetText("Quantity")
+  quantityLabel:SetText("Batch size")
   quantityLabel:SetPoint("TOPLEFT", quantityField, "TOPLEFT", 0, 12)
   coinIcon(GOLD_ICON, goldField)
   coinIcon(SILVER_ICON, silverField)
@@ -1371,12 +1375,30 @@ local function buildTab(panel, ui)
     duration = value
     if updateSaleEstimates then updateSaleEstimates() end
   end)
-  durationSelect.frame:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -17)
+  durationSelect.frame:SetPoint("TOPRIGHT", salesForm, "TOPRIGHT", -4, -17)
+  local durationLabel = ui.Text(salesForm, "tiny", "muted", "semi")
+  durationLabel:SetText("Duration")
+  durationLabel:SetPoint("TOPRIGHT", durationSelect.frame, "TOPRIGHT", 0, 12)
   durationSelect:Select(duration)
-  local postButton = ui.Button(quantityBox, "Post", 66, 24)
-  postButton:SetPoint("TOPLEFT", quantityBox, "TOPLEFT", 4, -43)
-  local postingQuantityInfo = ui.Text(quantityBox, "tiny", "accent")
-  postingQuantityInfo:SetPoint("LEFT", postButton, "RIGHT", 6, 0)
+  local postButton = ui.Button(salesForm, "Sell", 90, 24)
+  postButton:SetPoint("TOPRIGHT", salesForm, "TOPRIGHT", -4, -84)
+  local function updateSellButton()
+    local quantity = postButton.quantity
+    local noStock = quantity == 0 and not postButton.postBusy
+    local enabled = auctionHouseOpen and not postButton.postBusy and (quantity or 0) > 0
+    if enabled then postButton:Enable() else postButton:Disable() end
+    postButton:SetAlpha(enabled and 1 or noStock and 0.4 or 0.6)
+    if not postButton.postBusy then
+      postButton.text:SetText(quantity == nil and "Sell" or noStock and colorText(palette.muted, "No stock")
+        or ("Sell × " .. quantity))
+    end
+  end
+  local postingQuantityInfo = ui.Text(salesForm, "small", "accent", "semi")
+  postingQuantityInfo:SetPoint("LEFT", copperField, "RIGHT", 6, 0)
+  postingQuantityInfo:SetJustifyH("LEFT")
+  local postingBagInfo = ui.Text(salesForm, "tiny", "muted")
+  postingBagInfo:SetPoint("LEFT", quantityField, "RIGHT", 6, 0)
+  postingBagInfo:SetJustifyH("LEFT")
   local function addButtonBorder(button, red, green, blue)
     local function edge(point, relativePoint, otherPoint, otherRelativePoint, size, vertical)
       local texture = button:CreateTexture(nil, "OVERLAY", nil, 7)
@@ -1391,15 +1413,16 @@ local function buildTab(panel, ui)
     edge("TOPRIGHT", "TOPRIGHT", "BOTTOMRIGHT", "BOTTOMRIGHT", 2, true)
   end
   addButtonBorder(postButton, 1, 0.78, 0.16)
-  local depositInfo = ui.Text(salesForm, "tiny", "muted")
-  depositInfo:SetPoint("LEFT", durationSelect.frame, "RIGHT", 8, 0)
-  depositInfo:SetPoint("RIGHT", quantityBox, "LEFT", -4, 0)
-  depositInfo:SetJustifyH("LEFT")
+  local depositInfo = ui.Text(salesForm, "body", "muted")
+  depositInfo:SetPoint("TOPRIGHT", salesForm, "TOPRIGHT", -4, -55)
+  depositInfo:SetJustifyH("RIGHT")
   local saleValueInfo = ui.Text(salesForm, "small", "text")
   saleValueInfo:SetTextColor(1, 1, 1)
-  saleValueInfo:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -75)
+  saleValueInfo:SetPoint("LEFT", salesForm, "TOPLEFT", 4, -96)
+  saleValueInfo:SetJustifyH("LEFT")
+  saleValueInfo:SetWordWrap(false)
   local postNotice = ui.Surface(salesForm, "bg1", "border")
-  postNotice:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -92)
+  postNotice:SetPoint("TOPLEFT", salesForm, "TOPLEFT", 4, -112)
   postNotice:SetPoint("BOTTOMRIGHT", salesForm, "BOTTOMRIGHT", -4, 3)
   postNotice:Hide()
   local postTint = postNotice:CreateTexture(nil, "BACKGROUND", nil, 1)
@@ -1410,10 +1433,10 @@ local function buildTab(panel, ui)
   postStatus:SetJustifyH("LEFT")
   showPostFeedback = function(state, message)
     local busy = state == "posting" or state == "confirm"
+    postButton.postBusy = busy
     local color = state == "success" and palette.green or state == "error" and palette.red or palette.accent
-    if busy then postButton:Disable() else postButton:Enable() end
-    postButton:SetAlpha(busy and 0.6 or 1)
-    postButton.text:SetText(state == "confirm" and "Confirm…" or busy and "Posting…" or "Post")
+    if busy then postButton.text:SetText(state == "confirm" and "Confirm…" or "Posting…") end
+    updateSellButton()
     postTint:SetColorTexture(color[1], color[2], color[3], 0.17)
     postStatus:SetTextColor(color[1], color[2], color[3], 1)
     postStatus:SetText(message or "")
@@ -1571,28 +1594,22 @@ local function buildTab(panel, ui)
   end
   local function updateQuantity(stock)
     availableQuantity = stock or 0
-    postingQuantityInfo:SetText("Posting: " .. postingQuantity(availableQuantity))
     if not quantityInput:HasFocus() then
-      local text = tostring(sellAll.checked and availableQuantity or manualQuantity(activeGroup))
+      local text = tostring(manualQuantity(activeGroup))
       if quantityInput:GetText() ~= text then quantityInput:SetText(text) end
     end
     if updateSaleEstimates then updateSaleEstimates() end
   end
-  sellAll = ui.Checkbox(quantityBox, "Sell all", function(checked)
-    if checked then
-      quantityInput:ClearFocus()
-      quantityInput:Disable()
-    else
-      quantityInput:Enable()
-    end
+  sellAll = ui.Checkbox(salesForm, "Sell all", function()
     local _, stock = findBagStock(activeGroup)
     updateQuantity(stock)
   end)
-  sellAll:SetPoint("LEFT", quantityField, "RIGHT", 6, 0)
+  sellAll:SetPoint("RIGHT", postButton, "LEFT", -8, 0)
+  saleValueInfo:SetPoint("RIGHT", sellAll, "LEFT", -8, 0)
   quantityInput:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
   quantityInput:SetScript("OnEditFocusLost", function() updateQuantity(availableQuantity) end)
   quantityInput:SetScript("OnTextChanged", function(self, userInput)
-    if not userInput or not activeGroup or sellAll.checked then return end
+    if not userInput or not activeGroup then return end
     local quantity = tonumber(self:GetText())
     if quantity and quantity >= 1 and quantity < math.huge and quantity == math.floor(quantity) then
       if not MidasAuctionsDB then MidasAuctionsDB = {} end
@@ -1605,13 +1622,17 @@ local function buildTab(panel, ui)
   updateSaleEstimates = function()
     local group = activeGroup
     local quantity = postingQuantity(availableQuantity)
+    postButton.quantity = group and quantity
+    updateSellButton()
+    postingQuantityInfo:SetText(group and ("× " .. quantity) or "")
+    postingBagInfo:SetText(group and ("|cffffffff" .. availableQuantity .. "|r in bags") or "")
     local copper = readPriceCopper()
     local net = group and quantity > 0 and copper and copper > 0
       and netProceeds(postingUnitPrice(copper) * quantity)
     saleValueInfo:SetText("Total: " .. (net and moneyWithCoins(net) or "—"))
     -- Preview the entered quantity even when the items are still on auction.
     -- The stock-capped quantity above is the amount the Post button can list.
-    local depositQuantity = tonumber(quantityInput:GetText())
+    local depositQuantity = sellAll.checked and availableQuantity or tonumber(quantityInput:GetText())
     if not group or not depositQuantity or depositQuantity < 1
       or depositQuantity >= math.huge or depositQuantity ~= math.floor(depositQuantity) then
       depositInfo:SetText("Deposit: —")
