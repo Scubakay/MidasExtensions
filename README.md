@@ -29,7 +29,7 @@ The **Bags** panel below the table shows the current character's unbound items, 
 
 Right-click a bag icon to add or remove a favorite. Favorites are saved across sessions and appear in a separate section above the other bag items whenever they are in your bags.
 
-Above the selling form, the selected item shows its bag and listed counts, Midas current and fair prices, sell odds at fair, and crafting costs and returns where available. The one-week chart plots daily scan lows, the current fair-price reference, and scanned quantities. Hover the item icon to see its full tooltip.
+Above the selling form, the selected item shows its bag and listed counts, Midas current and fair prices, sell odds at fair, and crafting costs and returns where available. The one-week chart plots daily scan lows, the current fair-price reference, and scanned quantities. Use **Hide chart** or **Show chart** to give the offer book more room or restore the chart. The addon remembers your choice. Hover the item icon to see its full tooltip.
 
 **Chart** opens the selected item in Midas Charts. The **Tree**, **Book**, **Heat**, **Trades**, and **Stock** chips are dimmed until direct links are available. Right-click any chip for item-specific actions, including adding or removing the item from the watchlist. **Watched** indicates that the item is on the watchlist.
 
@@ -43,7 +43,9 @@ With the Auction House open, click **Scan undercuts** to check competing prices 
 
 Between manual scans, the selected item becomes eligible for a refresh every 5 seconds while the Auction House and Auctions tab are open. The addon sends one market search at a time with at least 1.5 seconds between searches. On the modern Auction House, owned listings and market searches can refresh while Midas waits for a full market snapshot. Market searches pause during Midas quick and price scans because those use the search interface. Legacy requests still wait during scans. The addon also rechecks your owned list about every 10 seconds while the tab is visible.
 
-**Undercut** blends from green at no undercut through yellow at 2% below your unit price to red at 10% or more. **Ahead** uses the same gradient, with green at zero units, yellow at 5, and red at 25 or more.
+Enable **Auto-refresh** beside **Scan undercuts** to repeat the scan for the current character filter while the Auction House and Auctions tab are open. Each pass uses the same search limits and waits at least 10 seconds after the previous pass finishes. The option starts off and remembers your choice.
+
+The **Undercut** cell background blends from green at no undercut through yellow at 2% below your unit price to red at 10% or more. **Ahead** uses the same background gradient, with green at zero units, yellow at 5, and red at 25 or more. **Undercut** uses the same gold, silver, and copper text colors as the price columns. **Ahead** shows the unit count in the standard text color.
 
 The table and offer book use the same search results. The offer book shows when the selected item was checked, and results become stale after 20 seconds. Legacy searches show the first matching page and mark incomplete results as partial. **Refresh** prioritizes a fresh check for the selected item and requests the owned list as soon as the query cooldown allows. Market prices are cached for display when the Auction House closes.
 

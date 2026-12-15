@@ -42,6 +42,7 @@ local lastMarketQuery = {}
 local sendingLegacySearch = false
 local OWNED_REFRESH_INTERVAL = 10
 local SELECTED_REFRESH_INTERVAL = 5
+local AUTO_UNDERCUT_INTERVAL = 10
 local MARKET_STALE_AFTER = 20
 local GOLD_ICON = "Interface\\MoneyFrame\\UI-GoldIcon"
 local SILVER_ICON = "Interface\\MoneyFrame\\UI-SilverIcon"
@@ -1108,7 +1109,7 @@ local function buildTab(panel, ui)
     button:SetPoint(anchor, header, anchor, offset, 0)
     local label = ui.Text(button, "tiny", "muted", "semi")
     label:SetPoint(left and "LEFT" or "RIGHT", 0, 2)
-    sortHeaders[key] = { label = label, title = title }
+    sortHeaders[key] = { button = button, label = label, title = title, offset = offset }
     label:SetText(title .. (key == sortColumn and " ▲" or ""))
     button:SetScript("OnClick", function()
       if sortColumn == key then
@@ -1188,9 +1189,21 @@ local function buildTab(panel, ui)
   end
   local currentPrice, fairPrice = pricePair(0)
   local currentCraft, fairCraft = pricePair(-17)
-  local priceChart, updatePriceChart = makePriceChart(bookHost, ui, palette)
-  priceChart:SetPoint("TOPLEFT", priceSummary, "BOTTOMLEFT", -4, -3)
-  priceChart:SetPoint("TOPRIGHT", priceSummary, "BOTTOMRIGHT", 4, -3)
+  local chartSection = CreateFrame("Frame", nil, bookHost)
+  chartSection:SetPoint("TOPLEFT", priceSummary, "BOTTOMLEFT", -4, -3)
+  chartSection:SetPoint("TOPRIGHT", priceSummary, "BOTTOMRIGHT", 4, -3)
+  local chartCollapsed = MidasAuctionsDB and MidasAuctionsDB.priceChartCollapsed == true
+  local chartToggle = ui.Button(chartSection, "Hide chart", 86, 18)
+  chartToggle:SetPoint("TOPRIGHT", chartSection, "TOPRIGHT", 0, 0)
+  local priceChart, updatePriceChart = makePriceChart(chartSection, ui, palette)
+  priceChart:SetPoint("TOPLEFT", chartSection, "TOPLEFT", 0, -21)
+  priceChart:SetPoint("TOPRIGHT", chartSection, "TOPRIGHT", 0, -21)
+  chartToggle:SetScript("OnClick", function()
+    chartCollapsed = not chartCollapsed
+    if not MidasAuctionsDB then MidasAuctionsDB = {} end
+    MidasAuctionsDB.priceChartCollapsed = chartCollapsed
+    refresh()
+  end)
   local stockInfo = ui.Text(bookHost, "small", "muted")
   stockInfo:SetJustifyH("LEFT")
 
@@ -1198,8 +1211,11 @@ local function buildTab(panel, ui)
     local item = group and (group.link or group.itemID)
     updateItemLinks(item)
     priceSummary:SetShown(item ~= nil)
-    priceChart:SetShown(item ~= nil)
+    chartSection:SetShown(item ~= nil)
     if not item then return end
+    chartToggle.text:SetText(chartCollapsed and "Show chart" or "Hide chart")
+    chartSection:SetHeight(chartCollapsed and 18 or (21 + priceChart:GetHeight()))
+    priceChart:SetShown(not chartCollapsed)
     local market = MidasAPI.Has("prices") and MidasAPI.GetMarketInfo(item) or {}
     local craft = MidasAPI.Has("craftcost") and MidasAPI.GetCraftCost(item)
     local function priceText(price)
@@ -1228,7 +1244,7 @@ local function buildTab(panel, ui)
     end
     currentCraft:SetText("Craft " .. craftText(craft and craft.now, market.current, palette.teal))
     fairCraft:SetText("Craft fair " .. craftText(craft and craft.fair, market.fair, palette.purple))
-    updatePriceChart(item, market.fair)
+    if not chartCollapsed then updatePriceChart(item, market.fair) end
   end
   local function groupPriceKey(group)
     return tostring(group and (group.marketKey or group.itemID or group.name) or "")
@@ -1676,13 +1692,13 @@ local function buildTab(panel, ui)
   end
   postButton:SetScript("OnClick", postSelected)
   local bookSummary = ui.Text(bookHost, "tiny", "muted")
-  bookSummary:SetPoint("TOPLEFT", priceChart, "BOTTOMLEFT", 4, -12)
-  bookSummary:SetPoint("TOPRIGHT", priceChart, "BOTTOMRIGHT", -4, -12)
+  bookSummary:SetPoint("TOPLEFT", chartSection, "BOTTOMLEFT", 4, -12)
+  bookSummary:SetPoint("TOPRIGHT", chartSection, "BOTTOMRIGHT", -4, -12)
   bookSummary:SetJustifyH("LEFT")
   bookSummary:Hide()
   local bookHeader = CreateFrame("Frame", nil, bookHost)
-  bookHeader:SetPoint("TOPLEFT", priceChart, "BOTTOMLEFT", 2, -30)
-  bookHeader:SetPoint("TOPRIGHT", priceChart, "BOTTOMRIGHT", -16, -30)
+  bookHeader:SetPoint("TOPLEFT", chartSection, "BOTTOMLEFT", 2, -30)
+  bookHeader:SetPoint("TOPRIGHT", chartSection, "BOTTOMRIGHT", -16, -30)
   bookHeader:SetHeight(18)
   local priceRightInset = 4
   local function headerText(text, description)
@@ -1886,6 +1902,21 @@ local function buildTab(panel, ui)
   filterButton:SetPoint("TOPLEFT", leftPane, "TOPLEFT", 4, -1)
   local scanUndercuts = ui.Button(leftPane, "Scan undercuts", 128, 24)
   scanUndercuts:SetPoint("TOPRIGHT", leftPane, "TOPRIGHT", -14, -1)
+  local autoUndercuts = MidasAuctionsDB and MidasAuctionsDB.autoUndercuts == true or false
+  local nextAutoUndercut = 0
+  local autoUndercutToggle = ui.Checkbox(leftPane, "Auto-refresh", function(checked)
+    if not MidasAuctionsDB then MidasAuctionsDB = {} end
+    MidasAuctionsDB.autoUndercuts = checked
+    autoUndercuts = checked
+    if checked then
+      nextAutoUndercut = GetTime()
+    elseif undercutScan and undercutScan.automatic then
+      undercutScan = nil
+      refreshTab()
+    end
+  end)
+  autoUndercutToggle:SetPoint("RIGHT", scanUndercuts, "LEFT", -10, 0)
+  autoUndercutToggle:SetChecked(autoUndercuts)
   local groupAuctions = not MidasAuctionsDB or MidasAuctionsDB.groupAuctions ~= false
   local groupToggle = ui.Checkbox(leftPane, "Group auctions", function(checked)
     if not MidasAuctionsDB then MidasAuctionsDB = {} end
@@ -2136,21 +2167,29 @@ local function buildTab(panel, ui)
     text:SetWordWrap(false)
     return text
   end
-  local function setMoneyColumn(column, copper)
-    copper = math.floor(tonumber(copper) or 0)
-    if copper <= 0 then
-      column:SetText("")
-    elseif copper < 100 then
-      column:SetText(string.format("|cffcd7f50%dc|r", copper))
+  local function coloredMoney(copper)
+    if copper < 100 then
+      return string.format("|cffcd7f50%dc|r", copper)
     elseif copper < 10000 then
-      column:SetText(string.format("|cffc0c0c0%ds|r |cffcd7f50%02dc|r",
-        math.floor(copper / 100), copper % 100))
+      return string.format("|cffc0c0c0%ds|r |cffcd7f50%02dc|r", math.floor(copper / 100), copper % 100)
     else
       local gold = math.floor(copper / 10000)
       local silver = math.floor(copper / 100) % 100
-      column:SetText(string.format("|cffffd100%dg|r |cffc0c0c0%02ds|r |cffcd7f50%02dc|r",
-        gold, silver, copper % 100))
+      return string.format("|cffffd100%dg|r |cffc0c0c0%02ds|r |cffcd7f50%02dc|r", gold, silver, copper % 100)
     end
+  end
+
+  local function setMoneyColumn(column, copper)
+    copper = math.floor(tonumber(copper) or 0)
+    column:SetText(copper > 0 and coloredMoney(copper) or "")
+  end
+
+  local function makePressureBackground(row, text)
+    local background = row:CreateTexture(nil, "BACKGROUND", nil, 2)
+    background:SetPoint("TOPLEFT", text, "LEFT", 0, ROW_HEIGHT / 2)
+    background:SetPoint("BOTTOMRIGHT", text, "RIGHT", 2, -ROW_HEIGHT / 2)
+    background:Hide()
+    return background
   end
 
   local function makeRow(index)
@@ -2189,15 +2228,17 @@ local function buildTab(panel, ui)
     row.active:SetWidth(ACTIVE_COLUMN_WIDTH - 2)
     row.active:SetJustifyH("RIGHT")
     row.current = ui.Text(row, "small", "text")
-    row.current:SetPoint("RIGHT", row, "RIGHT", -44 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+    row.current:SetPoint("RIGHT", row, "RIGHT", -45 - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.current:SetWidth(66)
     row.current:SetJustifyH("RIGHT")
     row.current:SetWordWrap(false)
-    row.ahead = ui.Text(row, "small", "sub")
-    row.ahead:SetPoint("RIGHT", row, "RIGHT", -TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+    row.currentBackground = makePressureBackground(row, row.current)
+    row.ahead = ui.Text(row, "small", "text")
+    row.ahead:SetPoint("RIGHT", row, "RIGHT", -TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH - 1, 0)
     row.ahead:SetWidth(42)
     row.ahead:SetJustifyH("RIGHT")
     row.ahead:SetWordWrap(false)
+    row.aheadBackground = makePressureBackground(row, row.ahead)
     row.stock = ui.Text(row, "tiny", "sub")
     row.stock:SetPoint("RIGHT", row, "RIGHT", -390 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.stock:SetWidth(38)
@@ -2265,11 +2306,15 @@ local function buildTab(panel, ui)
     row.remaining:SetText(remainingText(row.expiresAt, row.estimatedExpiry, now, row.sold))
   end
   local pressureYellow = { 1, 0.82, 0.2 }
-  local function setPressureColor(text, value, yellowAt, redAt)
+  local pressureAlpha = 0.10
+  local function setPressureColor(background, value, yellowAt, redAt)
     if value == nil then
-      setColor(text, "muted")
-    elseif value <= 0 then
-      setColor(text, "green")
+      background:Hide()
+      return
+    end
+    if value <= 0 then
+      local green = colors.green
+      background:SetColorTexture(green[1], green[2], green[3], pressureAlpha)
     else
       local from, to, blend
       if value <= yellowAt then
@@ -2278,11 +2323,12 @@ local function buildTab(panel, ui)
         from, to = pressureYellow, colors.red
         blend = math.min(1, (value - yellowAt) / (redAt - yellowAt))
       end
-      text:SetTextColor(
+      background:SetColorTexture(
         from[1] + (to[1] - from[1]) * blend,
         from[2] + (to[2] - from[2]) * blend,
-        from[3] + (to[3] - from[3]) * blend, 1)
+        from[3] + (to[3] - from[3]) * blend, pressureAlpha)
     end
+    background:Show()
   end
 
   local function setCompetition(row, difference, ownPrice, ahead, quote, uncertainAhead)
@@ -2295,13 +2341,13 @@ local function buildTab(panel, ui)
     local deltaText = ""
     if difference then
       local sign = difference > 0 and "+" or difference < 0 and "-" or ""
-      deltaText = sign .. formatCopper(math.abs(difference)) .. marker
+      deltaText = sign .. coloredMoney(math.abs(difference)) .. marker
     end
     row.current:SetText(deltaText)
     local aheadMarker = uncertainAhead and not quote.partial and ("*" .. marker) or marker
     row.ahead:SetText(ahead and (tostring(ahead) .. aheadMarker) or "")
-    setPressureColor(row.current, difference and (-difference / ownPrice), 0.02, 0.10)
-    setPressureColor(row.ahead, ahead, 5, 25)
+    setPressureColor(row.currentBackground, difference and (-difference / ownPrice), 0.02, 0.10)
+    setPressureColor(row.aheadBackground, ahead, 5, 25)
   end
   local lastCountdown
   leftPane:SetScript("OnUpdate", function(self, elapsed)
@@ -2607,6 +2653,40 @@ local function buildTab(panel, ui)
     end
 
     for i = rowIndex + 1, #rows do rows[i]:Hide() end
+    local undercutHeader, aheadHeader = sortHeaders.difference, sortHeaders.ahead
+    local undercutWidth = math.ceil(undercutHeader.label:GetStringWidth()) + 4
+    local aheadWidth = math.ceil(aheadHeader.label:GetStringWidth()) + 4
+    for i = 1, rowIndex do
+      local row = rows[i]
+      undercutWidth = math.max(undercutWidth, math.ceil(row.current:GetStringWidth()) + 4)
+      aheadWidth = math.max(aheadWidth, math.ceil(row.ahead:GetStringWidth()) + 4)
+    end
+    local undercutOffset = -TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH - aheadWidth - 2
+    -- Reclaim unused space from the original 66 px and 42 px columns.
+    local shift = 108 - undercutWidth - aheadWidth
+    undercutHeader.button:SetPoint("TOPRIGHT", header, "TOPRIGHT", undercutOffset, 0)
+    undercutHeader.button:SetWidth(undercutWidth)
+    aheadHeader.button:SetWidth(aheadWidth)
+    for _, key in ipairs({ "incoming", "sale", "active", "ownPrice", "bank", "bags", "character" }) do
+      local column = sortHeaders[key]
+      column.button:SetPoint("TOPRIGHT", header, "TOPRIGHT", column.offset + shift, 0)
+    end
+    for i = 1, rowIndex do
+      local row = rows[i]
+      row.current:SetPoint("RIGHT", row, "RIGHT", undercutOffset - 1, 0)
+      row.current:SetWidth(undercutWidth)
+      row.ahead:SetWidth(aheadWidth)
+      local timeAndCancel = TIME_COLUMN_WIDTH + CANCEL_COLUMN_WIDTH
+      row.incoming:SetPoint("RIGHT", row, "RIGHT", -114 - timeAndCancel + shift, 0)
+      row.sale:SetPoint("RIGHT", row, "RIGHT", -192 - timeAndCancel + shift, 0)
+      row.active:SetPoint("RIGHT", row, "RIGHT", -270 - timeAndCancel + shift, 0)
+      row.price:SetPoint("RIGHT", row, "RIGHT", -270 - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
+      row.bank:SetPoint("RIGHT", row, "RIGHT", -350 - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
+      row.stock:SetPoint("RIGHT", row, "RIGHT", -390 - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
+      row.character:SetPoint("RIGHT", row, "RIGHT", -430 - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
+      row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500)
+        - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
+    end
     metricValues[1]:SetText(moneyWithCoins(onSale))
     metricValues[2]:SetText(tostring(auctionsCount))
     metricValues[3]:SetText(moneyWithCoins(incoming))
@@ -2616,12 +2696,34 @@ local function buildTab(panel, ui)
     refreshOfferbook(selectedGroup)
   end
 
+  local function queueUndercutScan(automatic)
+    local groups, seen = {}, {}
+    for _, group in ipairs(auctionGroups or {}) do
+      local key = groupMarketKey(group)
+      if key and not seen[key] then
+        for _, auction in ipairs(group.auctions) do
+          if not auction.sold and (tonumber(auction.unitPrice) or 0) > 0 then
+            groups[#groups + 1] = group
+            seen[key] = true
+            break
+          end
+        end
+      end
+    end
+    if #groups == 0 then return end
+    undercutScan = { groups = groups, next = 1, automatic = automatic }
+    scanUndercuts:Disable()
+    scanUndercuts.text:SetText("Queued")
+    return true
+  end
+
   updateMarket = function()
     if not panel:IsVisible() then return end
     local now = GetTime()
     local scanFinished = undercutScan and not marketRequest and undercutScan.next > #undercutScan.groups
     if scanFinished then
       undercutScan = nil
+      nextAutoUndercut = now + AUTO_UNDERCUT_INTERVAL
     end
     if scanFinished or now >= nextStatusRefresh then
       refreshTab()
@@ -2643,6 +2745,11 @@ local function buildTab(panel, ui)
         and not C_AuctionHouse.IsThrottledMessageSystemReady() then return waitingForPostRefresh end
     elseif not (QueryAuctionItems and CanSendAuctionQuery and CanSendAuctionQuery()) then
       return
+    end
+
+    if autoUndercuts and not undercutScan and now >= nextAutoUndercut then
+      nextAutoUndercut = now + AUTO_UNDERCUT_INTERVAL
+      queueUndercutScan(true)
     end
 
     local group, key
@@ -2686,24 +2793,7 @@ local function buildTab(panel, ui)
 
   scanUndercuts:SetScript("OnClick", function()
     if not auctionHouseOpen or undercutScan then return end
-    local groups, seen = {}, {}
-    for _, group in ipairs(auctionGroups or {}) do
-      local key = groupMarketKey(group)
-      if key and not seen[key] then
-        for _, auction in ipairs(group.auctions) do
-          if not auction.sold and (tonumber(auction.unitPrice) or 0) > 0 then
-            groups[#groups + 1] = group
-            seen[key] = true
-            break
-          end
-        end
-      end
-    end
-    if #groups == 0 then return end
-    undercutScan = { groups = groups, next = 1 }
-    scanUndercuts:Disable()
-    scanUndercuts.text:SetText("Queued")
-    updateMarket()
+    if queueUndercutScan(false) then updateMarket() end
   end)
 
   refreshButton:SetScript("OnClick", function()
