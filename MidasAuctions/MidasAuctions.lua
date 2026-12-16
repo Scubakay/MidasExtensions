@@ -9,6 +9,7 @@ local TIME_BAND_MAX = { 30 * 60, 2 * 3600, 12 * 3600, 48 * 3600 }
 local refreshTab
 local flushTabRefresh
 local linkedItem
+local fillingAuctionLinks = false
 local MARKET_BATCH_SIZE = 100
 local scanRevision = 0
 local bagRevision = 0
@@ -955,6 +956,17 @@ local function makeItemLinks(parent, ui)
     if links then
       local item
       links:SetPoint("TOPLEFT")
+      -- LinkBar cannot exclude module chips. Scope shown() to this bar's
+      -- synchronous fill, including when its Watch chip rerenders the bar.
+      local setItem = links.SetItem
+      function links:SetItem(...)
+        local wasFilling = fillingAuctionLinks
+        fillingAuctionLinks = true
+        local ok, result = pcall(setItem, self, ...)
+        fillingAuctionLinks = wasFilling
+        if not ok then error(result, 0) end
+        return result
+      end
       local function fill()
         local width = math.floor(host:GetWidth())
         if width >= 20 then links:SetItem(item, math.min(4000, width)) end
@@ -2963,6 +2975,7 @@ local function register()
         label = "Auctions",
         short = "Auctions",
         tip = "Open this item in the Auctions tab.",
+        shown = function() return not fillingAuctionLinks end,
         run = function(item)
           if not (api.UI and api.UI.OpenTab) then return end
           linkedItem = item
