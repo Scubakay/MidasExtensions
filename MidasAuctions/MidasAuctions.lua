@@ -14,6 +14,7 @@ local MARKET_BATCH_SIZE = 100
 local scanRevision = 0
 local bagRevision = 0
 local auctionGroups
+local listedItems
 local modernAH = C_AuctionHouse ~= nil and C_AuctionHouse.ReplicateItems ~= nil
   and _G.QueryAuctionItems == nil
   and not (IsUsingLegacyAuctionClient and IsUsingLegacyAuctionClient())
@@ -427,6 +428,52 @@ local function auctionExpiry(auction, group)
   if maximum then return group.capturedAt + maximum, true end
 end
 
+-- Keep reads cheap when Midas fills several link bars in one redraw.
+-- Index saved listings once; recheck expiry when a particular item is drawn.
+local function itemOnSale(item)
+  local id, variant = tostring(item):match("^gr?:(%d+):(.+)$")
+  id = tonumber(id or item)
+  if not id then return end
+  local faction = playerFaction()
+  if not faction then return end
+  if not listedItems or listedItems.faction ~= faction then
+    local items = { faction = faction }
+    local characters = MidasAuctionsDB and MidasAuctionsDB.characters or {}
+    for _, snapshot in pairs(characters) do
+      if snapshot.faction == faction then
+        local group = { capturedAt = tonumber(snapshot.updated), modernSnapshot = snapshot.modern }
+        if group.modernSnapshot == nil then group.modernSnapshot = modernAH end
+        for _, auction in ipairs(snapshot.auctions or {}) do
+          local itemID, count = tonumber(auction.itemID), tonumber(auction.count)
+          if itemID and count and count > 0 and not auction.sold then
+            local entries = items[itemID]
+            if not entries then entries = {}; items[itemID] = entries end
+            entries[#entries + 1] = { count = count, expiry = auctionExpiry(auction, group),
+              suffix = itemSuffix(auction.link), name = auction.name }
+          end
+        end
+      end
+    end
+    listedItems = items
+  end
+  local suffix = tonumber(variant)
+  local ui = MidasAPI.UI
+  local variantName = variant and not suffix and ui and ui.ItemName and ui.ItemName(item)
+  local now, count = auctionClock(), 0
+  for _, entry in ipairs(listedItems[id] or {}) do
+    local matches
+    if variant and not suffix then
+      matches = variantName and entry.name == variantName
+    else
+      matches = entry.suffix == (suffix or 0)
+    end
+    if matches and (not entry.expiry or entry.expiry > now) then
+      count = count + entry.count
+    end
+  end
+  return count .. " on sale"
+end
+
 local function remainingText(expires, estimated, now, sold)
   if not expires then return "" end
   local seconds = math.max(0, math.ceil(expires - now))
@@ -470,6 +517,7 @@ captureAuctions = function()
   end
   characters[key] = snapshot
   auctionGroups = nil
+  listedItems = nil
 end
 
 local function marketKey(itemKey)
@@ -527,6 +575,7 @@ recordPostedAuction = function(posted, auctionID)
   auction.awaitOwnedUntil = now + 20
   snapshot.auctions[#snapshot.auctions + 1] = auction
   auctionGroups = nil
+  listedItems = nil
 end
 
 local function knownAuctionItemKey(auction, knownKeys)
@@ -2976,6 +3025,7 @@ local function register()
         short = "Auctions",
         tip = "Open this item in the Auctions tab.",
         shown = function() return not fillingAuctionLinks end,
+        extra = itemOnSale,
         run = function(item)
           if not (api.UI and api.UI.OpenTab) then return end
           linkedItem = item
