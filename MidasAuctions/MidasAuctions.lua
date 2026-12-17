@@ -1225,7 +1225,6 @@ local function buildTab(panel, ui)
   end
   makeSortHeader("quantity", "Qty", 16, 44, true, true)
   makeSortHeader("item", "Item", 74, 48, false, true)
-  local characterHeader = makeSortHeader("character", "Character", -430 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 66)
   makeSortHeader("bags", "Bags", -390 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 38, true)
   makeSortHeader("bank", "Bank", -350 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 38, true)
   makeSortHeader("ownPrice", "Unit price", -270 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 76, true)
@@ -2139,8 +2138,6 @@ local function buildTab(panel, ui)
       end
     end
     filterButton.text:SetText(selectedCharacters and (count == 1 and ("Character: " .. ((chars[onlyKey] and chars[onlyKey].name) or onlyKey)) or ("Characters: " .. count)) or "Characters: All")
-    characterHeader:SetShown(not (selectedCharacters and count == 1))
-    return selectedCharacters and count == 1 and onlyKey or nil
   end
   filterButton:SetScript("OnClick", function()
     rebuildFilter()
@@ -2358,13 +2355,9 @@ local function buildTab(panel, ui)
     row.icon:SetPoint("LEFT", row, "LEFT", 59, 0)
     row.listing = ui.Text(row, "small", "text", "medium")
     row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
-    row.listing:SetPoint("RIGHT", row, "RIGHT", -500 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+    row.listing:SetPoint("RIGHT", row, "RIGHT", -430 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
     row.listing:SetJustifyH("LEFT")
     row.listing:SetWordWrap(false)
-    row.character = ui.Text(row, "tiny", "sub")
-    row.character:SetPoint("RIGHT", row, "RIGHT", -430 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
-    row.character:SetWidth(66)
-    row.character:SetJustifyH("RIGHT")
 
     row.price = makeMoneyColumn(row, -270 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH)
     row.active = ui.Text(row, "small", "text")
@@ -2514,7 +2507,7 @@ local function buildTab(panel, ui)
     refreshPending = false
     nextStatusRefresh = GetTime() + 5
     refreshBagItems()
-    local onlyCharacter = rebuildFilter()
+    rebuildFilter()
     local groups = auctionGroups
     if not groups then
       local groupsByKey
@@ -2680,7 +2673,7 @@ local function buildTab(panel, ui)
       local key = groupMarketKey(group)
       local quote = undercutQuotes[key]
       local summary = {
-        group = group, item = group.name:lower(), character = group.characterName:lower(),
+        group = group, item = group.name:lower(),
         bags = bags, bank = bank, quote = quote,
         icon = group.itemID and ((C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(group.itemID))
           or (GetItemIcon and GetItemIcon(group.itemID))),
@@ -2786,6 +2779,7 @@ local function buildTab(panel, ui)
       local summary, auction = entry.summary, entry.auction
       local group = summary.group
       local details = entry.details
+      local characterPrefix = group.characterName .. "- "
       local label = entry.label
       if auction then
         label = group.name .. (auction.sold and " |cff999999(Sold)|r" or "")
@@ -2795,12 +2789,10 @@ local function buildTab(panel, ui)
       row.itemID, row.link = group.itemID, (auction and auction.link) or group.link
       row.groupKey, row.group = group.key, group
       row.selection:SetShown(summary.selected)
-      row.character:SetText(onlyCharacter and "" or group.characterName)
-      row.character:SetShown(not onlyCharacter)
       row.listing:ClearAllPoints()
       row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
-      row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
-      row.listing:SetText(label)
+      row.listing:SetPoint("RIGHT", row, "RIGHT", -430 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+      row.listing:SetText(characterPrefix .. label)
       row.quantity:SetText(quantity and (tostring(quantity) .. " x") or "")
       row.stock:SetText(summary.bags or "")
       row.bank:SetText(summary.bank or "")
@@ -2828,12 +2820,11 @@ local function buildTab(panel, ui)
           row.expand:Hide()
           setRowCancel(row, auction, group.characterKey == characterKey)
           row.icon:Hide()
-          row.character:Hide()
           row.quantity:SetText(tostring(detail.quantity) .. " x")
           row.listing:ClearAllPoints()
           row.listing:SetPoint("LEFT", row.icon, "RIGHT", 12, 0)
-          row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500) - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
-          row.listing:SetText(auction.sold and "Sold" or ("Auction " .. i))
+          row.listing:SetPoint("RIGHT", row, "RIGHT", -430 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
+          row.listing:SetText(characterPrefix .. (auction.sold and "Sold" or ("Auction " .. i)))
           setColor(row.listing, "sub")
           setMoneyColumn(row.price, detail.ownPrice)
           row.active:SetText(detail.active or "")
@@ -2863,7 +2854,7 @@ local function buildTab(panel, ui)
     undercutHeader.button:SetPoint("TOPRIGHT", header, "TOPRIGHT", undercutOffset, 0)
     undercutHeader.button:SetWidth(undercutWidth)
     aheadHeader.button:SetWidth(aheadWidth)
-    for _, key in ipairs({ "incoming", "sale", "active", "ownPrice", "bank", "bags", "character" }) do
+    for _, key in ipairs({ "incoming", "sale", "active", "ownPrice", "bank", "bags" }) do
       local column = sortHeaders[key]
       column.button:SetPoint("TOPRIGHT", header, "TOPRIGHT", column.offset + shift, 0)
     end
@@ -2879,9 +2870,7 @@ local function buildTab(panel, ui)
       row.price:SetPoint("RIGHT", row, "RIGHT", -270 - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
       row.bank:SetPoint("RIGHT", row, "RIGHT", -350 - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
       row.stock:SetPoint("RIGHT", row, "RIGHT", -390 - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
-      row.character:SetPoint("RIGHT", row, "RIGHT", -430 - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
-      row.listing:SetPoint("RIGHT", row, "RIGHT", (onlyCharacter and -430 or -500)
-        - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
+      row.listing:SetPoint("RIGHT", row, "RIGHT", -430 - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
     end
     metricValues[1]:SetText(moneyWithCoins(onSale))
     metricValues[2]:SetText(moneyWithCoins(incoming))
