@@ -36,6 +36,10 @@ local undercutScan
 local marketErrors = {}
 local marketRequest
 local postingGroup
+local sellPriorityUntil = 0
+local function pauseBackgroundQueries(now)
+  return postingGroup ~= nil or now < sellPriorityUntil
+end
 local showPostFeedback
 local POST_RESPONSE_TIMEOUT = 15
 local POST_CONFIRMATION_TIMEOUT = 60
@@ -92,7 +96,8 @@ end
 
 local function requestAuctions()
   local now = GetTime()
-  if not auctionHouseOpen or marketRequest or now < (ownedReloadAt or nextOwnedQuery) then return end
+  if not auctionHouseOpen or marketRequest or pauseBackgroundQueries(now)
+    or now < (ownedReloadAt or nextOwnedQuery) then return end
   if modernAH then
     if not C_AuctionHouse.QueryOwnedAuctions then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady
@@ -173,6 +178,7 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     if StaticPopup_Hide then StaticPopup_Hide(cancelDialog) end
     ownedQueryPending = false
     marketRequest, postingGroup, postedRefreshes = nil, nil, {}
+    sellPriorityUntil = 0
     if showPostFeedback then showPostFeedback() end
     undercutScan = nil
     if refreshTab then refreshTab() end
@@ -1800,7 +1806,10 @@ local function buildTab(panel, ui)
       return
     end
     if ah.IsThrottledMessageSystemReady and not ah.IsThrottledMessageSystemReady() then
-      showPostFeedback("error", "The Auction House is busy. Try posting again in a moment.")
+      -- Don't spend the next available request on a background refresh
+      -- while the player is trying to submit a sale. Never retry the post here.
+      sellPriorityUntil = GetTime() + 5
+      showPostFeedback("error", "The Auction House is busy. No auction was posted. Try Sell again in a moment.")
       return
     end
     local link = bagItemLink(location:GetBagAndSlot()) or group.link
@@ -1835,6 +1844,12 @@ local function buildTab(panel, ui)
       showPostFeedback("posting", "Waiting for the Auction House…")
     end
   end
+  postButton:HookScript("OnEnter", function()
+    if C_AuctionHouse and C_AuctionHouse.IsThrottledMessageSystemReady
+      and auctionHouseOpen and postButton:IsEnabled() then
+      sellPriorityUntil = math.max(sellPriorityUntil, GetTime() + 2)
+    end
+  end)
   postButton:SetScript("OnClick", postSelected)
   local bookSummary = ui.Text(bookHost, "tiny", "muted")
   bookSummary:SetPoint("TOPLEFT", chartSection, "BOTTOMLEFT", 4, -12)
@@ -2923,7 +2938,7 @@ local function buildTab(panel, ui)
     if scanFinished or now >= nextStatusRefresh then
       refreshTab()
     end
-    if not auctionHouseOpen then return end
+    if not auctionHouseOpen or pauseBackgroundQueries(now) then return end
     if ownedReloadAt then return end
     local selected = selectedMarketGroup
     local selectedKey = selected and groupMarketKey(selected)
