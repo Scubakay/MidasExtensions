@@ -63,3 +63,5 @@ The scrollable offer book shows the cheapest 20 unit prices. **Units** counts th
 - `MidasAuctions/MidasAuctions.lua` — tab registration and auction list UI.
 
 The `.toc` currently declares the interface versions Midas supports upstream: `11509`, `16001`, and `20506`. Adjust these to the client's supported interface number if needed.
+
+With Midas 1.4.4 or newer, the Auctions item panel shows the standard Midas item links. Click Auctions on another Midas item page or its item menu to open Auctions with that item selected.

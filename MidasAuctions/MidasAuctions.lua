@@ -8,10 +8,13 @@ local ACTIVE_COLUMN_WIDTH = 44
 local TIME_BAND_MAX = { 30 * 60, 2 * 3600, 12 * 3600, 48 * 3600 }
 local refreshTab
 local flushTabRefresh
+local linkedItem
+local fillingAuctionLinks = false
 local MARKET_BATCH_SIZE = 100
 local scanRevision = 0
 local bagRevision = 0
 local auctionGroups
+local listedItems
 local modernAH = C_AuctionHouse ~= nil and C_AuctionHouse.ReplicateItems ~= nil
   and _G.QueryAuctionItems == nil
   and not (IsUsingLegacyAuctionClient and IsUsingLegacyAuctionClient())
@@ -425,6 +428,52 @@ local function auctionExpiry(auction, group)
   if maximum then return group.capturedAt + maximum, true end
 end
 
+-- Keep reads cheap when Midas fills several link bars in one redraw.
+-- Index saved listings once; recheck expiry when a particular item is drawn.
+local function itemOnSale(item)
+  local id, variant = tostring(item):match("^gr?:(%d+):(.+)$")
+  id = tonumber(id or item)
+  if not id then return end
+  local faction = playerFaction()
+  if not faction then return end
+  if not listedItems or listedItems.faction ~= faction then
+    local items = { faction = faction }
+    local characters = MidasAuctionsDB and MidasAuctionsDB.characters or {}
+    for _, snapshot in pairs(characters) do
+      if snapshot.faction == faction then
+        local group = { capturedAt = tonumber(snapshot.updated), modernSnapshot = snapshot.modern }
+        if group.modernSnapshot == nil then group.modernSnapshot = modernAH end
+        for _, auction in ipairs(snapshot.auctions or {}) do
+          local itemID, count = tonumber(auction.itemID), tonumber(auction.count)
+          if itemID and count and count > 0 and not auction.sold then
+            local entries = items[itemID]
+            if not entries then entries = {}; items[itemID] = entries end
+            entries[#entries + 1] = { count = count, expiry = auctionExpiry(auction, group),
+              suffix = itemSuffix(auction.link), name = auction.name }
+          end
+        end
+      end
+    end
+    listedItems = items
+  end
+  local suffix = tonumber(variant)
+  local ui = MidasAPI.UI
+  local variantName = variant and not suffix and ui and ui.ItemName and ui.ItemName(item)
+  local now, count = auctionClock(), 0
+  for _, entry in ipairs(listedItems[id] or {}) do
+    local matches
+    if variant and not suffix then
+      matches = variantName and entry.name == variantName
+    else
+      matches = entry.suffix == (suffix or 0)
+    end
+    if matches and (not entry.expiry or entry.expiry > now) then
+      count = count + entry.count
+    end
+  end
+  return count .. " on sale"
+end
+
 local function remainingText(expires, estimated, now, sold)
   if not expires then return "" end
   local seconds = math.max(0, math.ceil(expires - now))
@@ -468,6 +517,7 @@ captureAuctions = function()
   end
   characters[key] = snapshot
   auctionGroups = nil
+  listedItems = nil
 end
 
 local function marketKey(itemKey)
@@ -476,6 +526,7 @@ local function marketKey(itemKey)
 end
 
 local function groupMarketKey(group)
+  if group.noMarketSearch then return nil end
   if modernAH then
     return group.auctionItemKey and marketKey(group.auctionItemKey)
   end
@@ -524,6 +575,7 @@ recordPostedAuction = function(posted, auctionID)
   auction.awaitOwnedUntil = now + 20
   snapshot.auctions[#snapshot.auctions + 1] = auction
   auctionGroups = nil
+  listedItems = nil
 end
 
 local function knownAuctionItemKey(auction, knownKeys)
@@ -947,6 +999,38 @@ local function makePriceChart(parent, ui, palette)
 end
 
 local function makeItemLinks(parent, ui)
+  if (ui.API_VERSION or 0) >= 2 and type(ui.LinkBar) == "function" then
+    local host = CreateFrame("Frame", nil, parent)
+    local links = ui.LinkBar(host, { short = true, watch = true, wrap = true })
+    if links then
+      local item
+      links:SetPoint("TOPLEFT")
+      -- LinkBar cannot exclude module chips. Scope shown() to this bar's
+      -- synchronous fill, including when its Watch chip rerenders the bar.
+      local setItem = links.SetItem
+      function links:SetItem(...)
+        local wasFilling = fillingAuctionLinks
+        fillingAuctionLinks = true
+        local ok, result = pcall(setItem, self, ...)
+        fillingAuctionLinks = wasFilling
+        if not ok then error(result, 0) end
+        return result
+      end
+      local function fill()
+        local width = math.floor(host:GetWidth())
+        if width >= 20 then links:SetItem(item, math.min(4000, width)) end
+        host:SetHeight(links.h)
+      end
+      host:SetScript("OnSizeChanged", function(_, width)
+        if width ~= host.linkWidth then host.linkWidth = width; fill() end
+      end)
+      return host, function(selected)
+        item = selected
+        host:SetShown(item ~= nil)
+        fill()
+      end
+    end
+  end
   local bar = CreateFrame("Frame", nil, parent)
   bar:SetHeight(20)
   local descriptors = {
@@ -1221,7 +1305,7 @@ local function buildTab(panel, ui)
   stockInfo:SetJustifyH("LEFT")
 
   local function refreshScanPrices(group)
-    local item = group and (group.link or group.itemID)
+    local item = group and (group.midasItem or group.link or group.itemID)
     updateItemLinks(item)
     priceSummary:SetShown(item ~= nil)
     chartSection:SetShown(item ~= nil)
@@ -2488,6 +2572,58 @@ local function buildTab(panel, ui)
       auctionGroups = groups
     end
     local characterKey = currentCharacter()
+    if linkedItem then
+      local item = linkedItem
+      linkedItem = nil
+      local id, variant = tostring(item):match("^gr?:(%d+):(.+)$")
+      local suffix = tonumber(variant)
+      id = tonumber(id or item)
+      if id then
+        local function matches(group)
+          if tonumber(group.itemID) ~= id then return false end
+          if variant and not suffix then
+            return group.name == ui.ItemName(item)
+          end
+          return itemSuffix(group.link) == (suffix or 0)
+        end
+        local found
+        for _, group in ipairs(bagItems) do
+          if matches(group) then found = group; break end
+        end
+        if not found then
+          for _, group in ipairs(groups) do
+            if matches(group) then
+              found = found or group
+              if group.characterKey == characterKey then found = group; break end
+            end
+          end
+        end
+        if not found then
+          local getItemInfo = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
+          local name, link
+          if getItemInfo and (not variant or suffix) then
+            local query = suffix and ("item:" .. id .. "::::::" .. suffix) or id
+            name, link = getItemInfo(query)
+          end
+          name = name or ui.ItemName(item)
+          if name then
+            if suffix and itemSuffix(link) ~= suffix then
+              link = "|Hitem:" .. id .. "::::::" .. suffix .. "|h[" .. name .. "]|h"
+            end
+            found = { key = "midas:" .. item, midasItem = item, itemID = id,
+              name = name, link = link, marketKey = link or id, auctions = {},
+              noMarketSearch = variant ~= nil and not suffix and not link,
+              characterKey = characterKey }
+          end
+        end
+        if found then
+          selectedMarketGroup = found
+          found.midasItem = item
+          local searchKey = groupMarketKey(found)
+          if searchKey then lastMarketQuery[searchKey] = nil end
+        end
+      end
+    end
     local selectedKey = selectedMarketGroup and selectedMarketGroup.key
     local selectedGroup = bagItemsByKey[selectedKey]
     if not selectedGroup then
@@ -2880,9 +3016,27 @@ local function register()
   local ok, err, field = api.RegisterModule({
     id = MODULE_ID,
     name = MODULE_NAME,
-      version = "0.8.3",
+    version = "0.8.3",
     author = "MidasExtensions",
     api = 4,
+    itemPages = api.Has and api.Has("modules.pages") and {
+      {
+        label = "Auctions",
+        short = "Auctions",
+        tip = "Open this item in the Auctions tab.",
+        shown = function() return not fillingAuctionLinks end,
+        extra = itemOnSale,
+        run = function(item)
+          if not (api.UI and api.UI.OpenTab) then return end
+          linkedItem = item
+          if not api.UI.OpenTab(MODULE_ID) then linkedItem = nil; return end
+          if linkedItem and refreshTab and flushTabRefresh then
+            refreshTab()
+            flushTabRefresh()
+          end
+        end,
+      },
+    } or nil,
     tab = {
       label = MODULE_NAME,
       Build = function(panel, ui)
