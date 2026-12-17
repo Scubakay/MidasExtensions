@@ -1104,7 +1104,7 @@ local function buildTab(panel, ui)
   refreshButton:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, -1)
 
   local metricLabels, metricValues = {}, {}
-  local metricNames = { "On Sale", "Auctions", "Incoming", "Sold" }
+  local metricNames = { "On Sale", "Incoming", "Auctions", "Sold" }
   local function moneyWithCoins(copper, padChange)
     local gold = math.floor(copper / 10000)
     local silver = math.floor(copper / 100) % 100
@@ -2884,8 +2884,8 @@ local function buildTab(panel, ui)
         - ACTIVE_COLUMN_WIDTH - timeAndCancel + shift, 0)
     end
     metricValues[1]:SetText(moneyWithCoins(onSale))
-    metricValues[2]:SetText(tostring(auctionsCount))
-    metricValues[3]:SetText(moneyWithCoins(incoming))
+    metricValues[2]:SetText(moneyWithCoins(incoming))
+    metricValues[3]:SetText(tostring(auctionsCount))
     metricValues[4]:SetText(tostring(soldAuctions))
     for i = 1, #metricValues do setColor(metricValues[i], "text") end
     content:SetHeight(math.max(1, y))
