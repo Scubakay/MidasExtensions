@@ -2782,7 +2782,7 @@ local function buildTab(panel, ui)
       local characterPrefix = group.characterName .. "- "
       local label = entry.label
       if auction then
-        label = group.name .. (auction.sold and " |cff999999(Sold)|r" or "")
+        label = characterPrefix .. group.name .. (auction.sold and " |cff999999(Sold)|r" or "")
       end
       local quantity, ownPrice = entry.quantity, entry.ownPrice
       local row = nextRow(auction and ROW_HEIGHT or GROUP_HEIGHT)
@@ -2792,7 +2792,7 @@ local function buildTab(panel, ui)
       row.listing:ClearAllPoints()
       row.listing:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
       row.listing:SetPoint("RIGHT", row, "RIGHT", -430 - ACTIVE_COLUMN_WIDTH - TIME_COLUMN_WIDTH - CANCEL_COLUMN_WIDTH, 0)
-      row.listing:SetText(characterPrefix .. label)
+      row.listing:SetText(label)
       row.quantity:SetText(quantity and (tostring(quantity) .. " x") or "")
       row.stock:SetText(summary.bags or "")
       row.bank:SetText(summary.bank or "")
