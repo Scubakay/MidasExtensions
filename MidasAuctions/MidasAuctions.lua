@@ -1466,16 +1466,32 @@ local function buildTab(panel, ui)
   durationSelect:Select(duration)
   local postButton = ui.Button(salesForm, "Sell", 90, 24)
   postButton:SetPoint("TOPRIGHT", salesForm, "TOPRIGHT", -4, -84)
+  local throttleReady = foreverClient and C_AuctionHouse and C_AuctionHouse.IsThrottledMessageSystemReady
   local function updateSellButton()
     local quantity = postButton.quantity
     local noStock = quantity == 0 and not postButton.postBusy
-    local enabled = auctionHouseOpen and not postButton.postBusy and (quantity or 0) > 0
+    local eligible = auctionHouseOpen and not postButton.postBusy and (quantity or 0) > 0
+    local ahBusy = eligible and throttleReady and not throttleReady()
+    local enabled = eligible and not ahBusy
     if enabled then postButton:Enable() else postButton:Disable() end
     postButton:SetAlpha(enabled and 1 or noStock and 0.4 or 0.6)
     if not postButton.postBusy then
-      postButton.text:SetText(quantity == nil and "Sell" or noStock and colorText(palette.muted, "No stock")
-        or ("Sell × " .. quantity))
+      postButton.text:SetText(ahBusy and "AH busy" or quantity == nil and "Sell"
+        or noStock and colorText(palette.muted, "No stock") or ("Sell × " .. quantity))
     end
+  end
+  if throttleReady then
+    -- Follow the same readiness events as Forever's built-in Sell button.
+    local sellEvents = CreateFrame("Frame", nil, salesForm)
+    local function onShow(self)
+      self:RegisterEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_SENT")
+      self:RegisterEvent("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+      updateSellButton()
+    end
+    sellEvents:SetScript("OnEvent", updateSellButton)
+    sellEvents:SetScript("OnShow", onShow)
+    sellEvents:SetScript("OnHide", function(self) self:UnregisterAllEvents() end)
+    if sellEvents:IsVisible() then onShow(sellEvents) end
   end
   local postingQuantityInfo = ui.Text(salesForm, "small", "accent", "semi")
   postingQuantityInfo:SetPoint("LEFT", copperField, "RIGHT", 6, 0)
