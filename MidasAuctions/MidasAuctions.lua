@@ -2187,6 +2187,16 @@ local function buildTab(panel, ui)
     setColor(fontString, "accent")
   end
 
+  -- Only repaint the summary while the offer rows are visible. Do not query or rebuild the book.
+  function depthPane:UpdateOfferAge()
+    local now = GetTime()
+    if not self.offerAgeNext or now < self.offerAgeNext then return end
+    local age = math.floor(now - self.offerChecked)
+    bookSummary:SetText(self.offerSummary .. age .. "s ago")
+    self.offerAgeNext = self.offerChecked + age + 1
+  end
+  depthPane:SetScript("OnUpdate", depthPane.UpdateOfferAge)
+
   local function refreshOfferbook(group)
     local oldKey = groupPriceKey(activeGroup)
     local nextKey = groupPriceKey(group)
@@ -2275,9 +2285,12 @@ local function buildTab(panel, ui)
     bookDivider:Show()
     bookMessage:Hide()
     depthContent:SetHeight(#displayRows * 24)
+    depthPane.offerChecked = quote.checked
+    depthPane.offerSummary = tostring(quote.priceCount) .. " price levels · " .. tostring(quote.units)
+      .. " units · " .. status .. " · "
+    depthPane.offerAgeNext = 0
+    depthPane:UpdateOfferAge()
     depthPane:Show()
-    bookSummary:SetText(tostring(quote.priceCount) .. " price levels · " .. tostring(quote.units)
-      .. " units · " .. status .. " · " .. math.floor(GetTime() - quote.checked) .. "s ago")
 
     local priceWidth, supplyWidth = 0, 0
     for i, entry in ipairs(displayRows) do
