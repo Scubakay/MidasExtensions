@@ -46,7 +46,7 @@ local ownedReloadAt
 local nextMarketQuery = 0
 local lastMarketQuery = {}
 local sendingLegacySearch = false
-local OWNED_REFRESH_INTERVAL = 10
+local OWNED_QUERY_COOLDOWN = 10
 local SELECTED_REFRESH_INTERVAL = 5
 local AUTO_UNDERCUT_INTERVAL = 10
 local MARKET_STALE_AFTER = 20
@@ -91,13 +91,15 @@ local function formatCopper(copper)
 end
 
 local function requestAuctions()
+  -- Initial load, explicit refresh, or a listing change; never poll an idle list.
+  if not (ownedQueryPending or ownedReloadAt) then return end
   local now = GetTime()
   if not auctionHouseOpen or marketRequest or now < (ownedReloadAt or nextOwnedQuery) then return end
   if modernAH then
     if not C_AuctionHouse.QueryOwnedAuctions then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady
       and not C_AuctionHouse.IsThrottledMessageSystemReady() then return end
-    nextOwnedQuery = GetTime() + OWNED_REFRESH_INTERVAL
+    nextOwnedQuery = GetTime() + OWNED_QUERY_COOLDOWN
     ownedQueryPending = false
     local sent = pcall(C_AuctionHouse.QueryOwnedAuctions, {})
     if not sent and ownedReloadAt then
@@ -106,7 +108,7 @@ local function requestAuctions()
     end
   elseif type(GetOwnerAuctionItems) == "function" then
     if searchConflictsWithMidasScan() then return end
-    nextOwnedQuery = GetTime() + OWNED_REFRESH_INTERVAL
+    nextOwnedQuery = GetTime() + OWNED_QUERY_COOLDOWN
     ownedQueryPending = false
     GetOwnerAuctionItems()
   else
@@ -137,6 +139,9 @@ if modernAH then
   safeRegister("AUCTION_HOUSE_AUCTION_CREATED")
   safeRegister("AUCTION_HOUSE_POST_ERROR")
   safeRegister("AUCTION_CANCELED")
+  safeRegister("AUCTION_HOUSE_AUCTIONS_EXPIRED")
+  safeRegister("AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION")
+  safeRegister("AUCTION_HOUSE_SHOW_NOTIFICATION")
 else
   safeRegister("AUCTION_ITEM_LIST_UPDATE")
 end
@@ -178,7 +183,7 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     if refreshTab then refreshTab() end
   elseif event == ownedUpdateEvent then
     if not auctionHouseOpen then return end
-    nextOwnedQuery = GetTime() + OWNED_REFRESH_INTERVAL
+    nextOwnedQuery = GetTime() + OWNED_QUERY_COOLDOWN
     ownedQueryPending = false
     if captureAuctions then captureAuctions() end
     if refreshTab then refreshTab() end
@@ -200,8 +205,15 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
       postingGroup = nil
       showPostFeedback("error", "Posting failed. Check the Auction House message.")
     end
-  elseif event == "AUCTION_CANCELED" then
-    if auctionHouseOpen then ownedReloadAt = GetTime() end
+  elseif event == "AUCTION_CANCELED" or event == "AUCTION_HOUSE_AUCTIONS_EXPIRED" then
+    if auctionHouseOpen then ownedReloadAt = ownedReloadAt or GetTime() end
+  elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION" or event == "AUCTION_HOUSE_SHOW_NOTIFICATION" then
+    local notification = ...
+    local kinds = Enum and Enum.AuctionHouseNotification
+    if auctionHouseOpen and kinds and notification ~= nil
+      and (notification == kinds.AuctionSold or notification == kinds.AuctionExpired) then
+      ownedReloadAt = ownedReloadAt or GetTime()
+    end
   elseif event == "GET_ITEM_INFO_RECEIVED" then
     bagRevision = bagRevision + 1
     if refreshTab then refreshTab() end
@@ -2049,7 +2061,7 @@ local function buildTab(panel, ui)
   scanUndercuts:SetPoint("TOPRIGHT", leftPane, "TOPRIGHT", -14, -1)
   local autoUndercuts = MidasAuctionsDB and MidasAuctionsDB.autoUndercuts == true or false
   local nextAutoUndercut = 0
-  local autoUndercutToggle = ui.Checkbox(leftPane, "Auto-refresh", function(checked)
+  local autoUndercutToggle = ui.Checkbox(leftPane, "Auto-scan", function(checked)
     if not MidasAuctionsDB then MidasAuctionsDB = {} end
     MidasAuctionsDB.autoUndercuts = checked
     autoUndercuts = checked
@@ -2920,7 +2932,7 @@ local function buildTab(panel, ui)
     local postGroup = selectedKey and postedRefreshes[selectedKey]
     local postKey = postGroup and selectedKey
     local waitingForPostRefresh = postKey ~= nil
-    if not waitingForPostRefresh then requestAuctions() end
+    if ownedQueryPending and not waitingForPostRefresh then requestAuctions() end
     if marketRequest or now < nextMarketQuery or searchConflictsWithMidasScan() then
       return waitingForPostRefresh
     end
