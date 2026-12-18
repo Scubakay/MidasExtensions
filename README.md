@@ -68,8 +68,6 @@ With Midas 1.4.4 or newer, the Auctions item panel shows the standard Midas item
 
 ## GitHub releases
 
-1. Set `## Version` in `MidasAuctions/MidasAuctions.toc` to an unused `X.Y.Z` version and merge that change into the default branch.
-2. Open **Actions → Release MidasAuctions → Run workflow** and select the default branch. Leave **publish** unchecked to preview the ZIP in the run's artifacts, or check it to create a GitHub Release.
-3. A publish run attaches `MidasAuctions-X.Y.Z.zip` to `vX.Y.Z` and generates release notes. The ZIP contains the installable `MidasAuctions/` folder; it does not bundle Midas itself.
+To ship, bump `## Version` in `MidasAuctions/MidasAuctions.toc` to a higher, unused `X.Y.Z` version and merge the bump into `master`. GitHub Actions creates tag `vX.Y.Z` at that commit, generates release notes, and attaches `MidasAuctions-X.Y.Z.zip`. The ZIP contains the installable `MidasAuctions/` folder; it does not bundle Midas itself.
 
-The workflow must be on the default branch before it can be run. It does not publish on merge, overwrite existing tags/releases, or upload to CurseForge. No publishing secrets need to be configured; the release job uses GitHub's built-in token.
+Other TOC edits do not release anything. For a ZIP preview without publishing, use **Actions > Release MidasAuctions > Run workflow** and download the run artifact. The workflow never overwrites an existing tag or release, and it does not upload to CurseForge. No publishing secrets are needed.
