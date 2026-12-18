@@ -2779,7 +2779,7 @@ local function buildTab(panel, ui)
       local summary, auction = entry.summary, entry.auction
       local group = summary.group
       local details = entry.details
-      local characterPrefix = group.characterName .. "- "
+      local characterPrefix = group.characterName .. " - "
       local label = entry.label
       if auction then
         label = characterPrefix .. group.name .. (auction.sold and " |cff999999(Sold)|r" or "")
