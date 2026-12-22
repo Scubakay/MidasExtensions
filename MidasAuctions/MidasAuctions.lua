@@ -1313,6 +1313,7 @@ local function buildTab(panel, ui)
   bookRefreshToggle:SetChecked(autoRefreshBook)
   ui.HelpTip(bookRefreshToggle, "Auto-refresh offer book", {
     "Check the selected item's offers every 5 seconds between undercut scans.",
+    "Each refresh briefly makes the Auction House busy.",
   })
   local priceChart, updatePriceChart = makePriceChart(chartSection, ui, palette)
   priceChart:SetPoint("TOPLEFT", chartSection, "TOPLEFT", 0, -21)
