@@ -15,7 +15,7 @@ The tab uses `MidasAPI.RegisterModule` (module API v4) and `MidasAPI.UI` for its
 
 ## Live Auction House prices
 
-Uncheck **Group auctions** next to the character selector to show one row per auction, with its own quantity, unit price, proceeds, and time left. Check it to restore the expandable item groups. Grouping is enabled by default, and the addon remembers your choice across sessions.
+With **Group auctions** checked, click **+** beside any item to see its individual auctions, even if it has only one listing. Uncheck **Group auctions** next to the character selector to show one row per auction, with its own quantity, unit price, proceeds, and time left. Grouping is enabled by default, and the addon remembers your choice across sessions.
 
 While the Auction House is open, click the red **×** at the far right of one of your character's active listings to cancel it. Expand a group with multiple listings first. The confirmation shows which listing will be canceled, warns that the deposit is forfeited, and shows any cancellation fee the client provides. The table requests a fresh owned-auction list after cancellation.
 

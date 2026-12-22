@@ -2688,7 +2688,7 @@ local function buildTab(panel, ui)
       local oldestActive, lowestAuctionID
       local item = group.link or group.itemID
       local bags, bank
-      local details = groupAuctions and #group.auctions > 1 and expandedAuctions[group.key] and {} or nil
+      local details = groupAuctions and expandedAuctions[group.key] and {} or nil
       if group.characterKey == characterKey and item and getItemCount then
         bags = getItemCount(item)
         local total = getItemCount(item, true)
@@ -2833,9 +2833,10 @@ local function buildTab(panel, ui)
       setMoneyColumn(row.incoming, entry.incoming)
       setItemQualityColor(row.listing, (auction and auction.quality) or group.quality)
       setRowExpiry(row, auction or entry.timedAuction, group, now)
-      row.expand:SetShown(not auction and #group.auctions > 1)
+      row.expand:SetShown(not auction)
       row.expand.text:SetText(details and "−" or "+")
-      setRowCancel(row, auction or (#group.auctions == 1 and group.auctions[1]), group.characterKey == characterKey)
+      local cancelAuction = auction or (not details and #group.auctions == 1 and group.auctions[1])
+      setRowCancel(row, cancelAuction, group.characterKey == characterKey)
 
       if details then
         table.sort(details, compareEntries)
