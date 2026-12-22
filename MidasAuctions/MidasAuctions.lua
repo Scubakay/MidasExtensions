@@ -1303,6 +1303,18 @@ local function buildTab(panel, ui)
   local chartCollapsed = MidasAuctionsDB and MidasAuctionsDB.priceChartCollapsed == true
   local chartToggle = ui.Button(chartSection, "Hide chart", 86, 18)
   chartToggle:SetPoint("TOPRIGHT", chartSection, "TOPRIGHT", 0, 0)
+  local autoRefreshBook = not MidasAuctionsDB or MidasAuctionsDB.autoRefreshBook ~= false
+  local bookRefreshToggle = ui.Checkbox(chartSection, "Auto-refresh", function(checked)
+    if not MidasAuctionsDB then MidasAuctionsDB = {} end
+    MidasAuctionsDB.autoRefreshBook = checked
+    autoRefreshBook = checked
+  end)
+  bookRefreshToggle:SetPoint("LEFT", chartSection, "TOPLEFT", 4, -9)
+  bookRefreshToggle:SetChecked(autoRefreshBook)
+  ui.HelpTip(bookRefreshToggle, "Auto-refresh offer book", {
+    "Check the selected item's offers every 5 seconds between undercut scans.",
+    "Each refresh briefly makes the Auction House busy.",
+  })
   local priceChart, updatePriceChart = makePriceChart(chartSection, ui, palette)
   priceChart:SetPoint("TOPLEFT", chartSection, "TOPLEFT", 0, -21)
   priceChart:SetPoint("TOPRIGHT", chartSection, "TOPRIGHT", 0, -21)
@@ -2971,7 +2983,7 @@ local function buildTab(panel, ui)
       group, key = postGroup, postKey
       postedRefreshes[postKey] = nil
     elseif selectedKey and (not lastMarketQuery[selectedKey]
-      or (not undercutScan and now - lastMarketQuery[selectedKey] >= SELECTED_REFRESH_INTERVAL)) then
+      or (autoRefreshBook and not undercutScan and now - lastMarketQuery[selectedKey] >= SELECTED_REFRESH_INTERVAL)) then
       group, key = selected, selectedKey
     elseif undercutScan then
       local index = undercutScan.next
