@@ -35,7 +35,11 @@ local undercutQuotes = {}
 local undercutScan
 local marketErrors = {}
 local marketRequest
-local postingGroup
+-- Keep posting state behind one upvalue: WoW's Lua 5.1 limits buildTab to 60.
+local posting = { priorityUntil = 0 }
+function posting.pauseBackgroundQueries(now)
+  return posting.pending ~= nil or now < posting.priorityUntil
+end
 local showPostFeedback
 local POST_RESPONSE_TIMEOUT = 15
 local POST_CONFIRMATION_TIMEOUT = 60
@@ -94,7 +98,8 @@ local function requestAuctions()
   -- Initial load, explicit refresh, or a listing change; never poll an idle list.
   if not (ownedQueryPending or ownedReloadAt) then return end
   local now = GetTime()
-  if not auctionHouseOpen or marketRequest or now < (ownedReloadAt or nextOwnedQuery) then return end
+  if not auctionHouseOpen or marketRequest or posting.pauseBackgroundQueries(now)
+    or now < (ownedReloadAt or nextOwnedQuery) then return end
   if modernAH then
     if not C_AuctionHouse.QueryOwnedAuctions then return end
     if C_AuctionHouse.IsThrottledMessageSystemReady
@@ -177,7 +182,8 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     legacyAuctionIndices = {}
     if StaticPopup_Hide then StaticPopup_Hide(cancelDialog) end
     ownedQueryPending = false
-    marketRequest, postingGroup, postedRefreshes = nil, nil, {}
+    marketRequest, posting.pending, postedRefreshes = nil, nil, {}
+    posting.priorityUntil = 0
     if showPostFeedback then showPostFeedback() end
     undercutScan = nil
     if refreshTab then refreshTab() end
@@ -189,8 +195,8 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     if refreshTab then refreshTab() end
   elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
     if not auctionHouseOpen then return end
-    local posted = postingGroup
-    postingGroup = nil
+    local posted = posting.pending
+    posting.pending = nil
     ownedReloadAt = GetTime()
     if posted then
       recordPostedAuction(posted, ...)
@@ -201,8 +207,8 @@ auctionEvents:SetScript("OnEvent", function(_, event, ...)
     end
     requestAuctions()
   elseif event == "AUCTION_HOUSE_POST_ERROR" then
-    if postingGroup then
-      postingGroup = nil
+    if posting.pending then
+      posting.pending = nil
       showPostFeedback("error", "Posting failed. Check the Auction House message.")
     end
   elseif event == "AUCTION_CANCELED" or event == "AUCTION_HOUSE_AUCTIONS_EXPIRED" then
@@ -843,8 +849,8 @@ end
 auctionEvents:SetScript("OnUpdate", function(self, elapsed)
   if flushTabRefresh then flushTabRefresh() end
   if not auctionHouseOpen then return end
-  if postingGroup and GetTime() >= postingGroup.responseDeadline then
-    postingGroup = nil
+  if posting.pending and GetTime() >= posting.pending.responseDeadline then
+    posting.pending = nil
     ownedReloadAt = GetTime()
     showPostFeedback("error", "No confirmation received. Check your auctions before retrying.")
   end
@@ -1789,7 +1795,7 @@ local function buildTab(panel, ui)
     end
   end
   local function postSelected()
-    if postingGroup then return end
+    if posting.pending then return end
     local group = activeGroup
     if not group then showPostFeedback("error", "Select an item first."); return end
     if not auctionHouseOpen then return end
@@ -1828,7 +1834,10 @@ local function buildTab(panel, ui)
       return
     end
     if ah.IsThrottledMessageSystemReady and not ah.IsThrottledMessageSystemReady() then
-      showPostFeedback("error", "The Auction House is busy. Try posting again in a moment.")
+      -- Don't spend the next available request on a background refresh
+      -- while the player is trying to submit a sale. Never retry the post here.
+      posting.priorityUntil = GetTime() + 5
+      showPostFeedback("error", "The Auction House is busy. No auction was posted. Try Sell again in a moment.")
       return
     end
     local link = bagItemLink(location:GetBagAndSlot()) or group.link
@@ -1844,7 +1853,7 @@ local function buildTab(panel, ui)
         sold = false, timeLeftSeconds = hours * 3600,
       },
     }
-    postingGroup = posted
+    posting.pending = posted
     -- Submit directly from the click before changing the button's state.
     local ok, needsConfirmation
     if isCommodity then
@@ -1852,9 +1861,9 @@ local function buildTab(panel, ui)
     else
       ok, needsConfirmation = pcall(post, location, duration, quantity, nil, copper)
     end
-    if postingGroup ~= posted then return end
+    if posting.pending ~= posted then return end
     if not ok then
-      postingGroup = nil
+      posting.pending = nil
       showPostFeedback("error", "Could not post: " .. tostring(needsConfirmation))
     elseif needsConfirmation then
       posted.responseDeadline = GetTime() + POST_CONFIRMATION_TIMEOUT
@@ -1863,6 +1872,12 @@ local function buildTab(panel, ui)
       showPostFeedback("posting", "Waiting for the Auction House…")
     end
   end
+  postButton:HookScript("OnEnter", function()
+    if C_AuctionHouse and C_AuctionHouse.IsThrottledMessageSystemReady
+      and auctionHouseOpen and postButton:IsEnabled() then
+      posting.priorityUntil = math.max(posting.priorityUntil, GetTime() + 2)
+    end
+  end)
   postButton:SetScript("OnClick", postSelected)
   local bookSummary = ui.Text(bookHost, "tiny", "muted")
   bookSummary:SetPoint("TOPLEFT", chartSection, "BOTTOMLEFT", 4, -12)
@@ -2942,7 +2957,7 @@ local function buildTab(panel, ui)
     if scanFinished or now >= nextStatusRefresh then
       refreshTab()
     end
-    if not auctionHouseOpen then return end
+    if not auctionHouseOpen or posting.pauseBackgroundQueries(now) then return end
     if ownedReloadAt then return end
     local selected = selectedMarketGroup
     local selectedKey = selected and groupMarketKey(selected)
